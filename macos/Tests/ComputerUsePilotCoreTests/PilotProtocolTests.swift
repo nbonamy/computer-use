@@ -372,7 +372,7 @@ final class PilotProtocolTests: XCTestCase {
     XCTAssertEqual(response.ok, true)
     XCTAssertNotNil(response.result?.objectValue?["accessibilityTrusted"]?.boolValue)
     XCTAssertNotNil(response.result?.objectValue?["screenCaptureTrusted"]?.boolValue)
-    XCTAssertEqual(response.result?.objectValue?["version"]?.stringValue, "3.2.3")
+    XCTAssertEqual(response.result?.objectValue?["version"]?.stringValue, "3.3.0")
     XCTAssertNil(response.result?.objectValue?["protocol"])
   }
 
