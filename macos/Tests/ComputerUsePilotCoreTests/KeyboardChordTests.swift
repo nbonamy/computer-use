@@ -4,6 +4,57 @@ import XCTest
 @testable import ComputerUsePilotCore
 
 final class KeyboardChordTests: XCTestCase {
+  @MainActor
+  func testDefaultResolverUsesTheCurrentLayoutOnTheHandlerThread() throws {
+    let digit = try XCTUnwrap(KeyboardLayout.resolve("9"))
+    let chord = try KeyboardChord.parse("9")
+    XCTAssertEqual(chord.keyCode, digit.keyCode)
+    XCTAssertEqual(chord.flags, digit.flags)
+    XCTAssertEqual(try chord.events().map { $0.getIntegerValueField(.keyboardEventKeycode) },
+                   [Int64(digit.keyCode), Int64(digit.keyCode)])
+  }
+
+  func testUnmodifiedDigitUsesItsLayoutKeyWithoutLosingLiteralText() throws {
+    let chord = try KeyboardChord.parse("9", keyResolver: { _ in .init(keyCode: 25, flags: []) })
+    XCTAssertEqual(chord.keyCode, 25)
+    XCTAssertEqual(chord.text, "9")
+    for event in try chord.events() {
+      XCTAssertEqual(event.getIntegerValueField(.keyboardEventKeycode), 25)
+      XCTAssertEqual(NSEvent(cgEvent: event)?.characters, "9")
+      XCTAssertEqual(event.flags, [])
+    }
+  }
+
+  func testLayoutRequiredShiftAndUnicodeFallbackPreserveTheRequestedCharacter() throws {
+    let shifted = try KeyboardChord.parse("9", keyResolver: { _ in .init(keyCode: 25, flags: .maskShift) })
+    XCTAssertEqual(shifted.flags, .maskShift)
+    XCTAssertEqual(shifted.text, "9")
+    let unicode = try KeyboardChord.parse("👩🏽‍💻", keyResolver: { _ in nil })
+    XCTAssertNil(unicode.keyCode)
+    XCTAssertEqual(unicode.text, "👩🏽‍💻")
+    let events = try KeyboardChord(flags: .maskAlternate, keyCode: nil, text: "é").events()
+    XCTAssertTrue(events.allSatisfy { $0.flags == .maskAlternate })
+  }
+
+  func testModifiedShortcutsKeepTheirExistingKeyAndModifierContract() throws {
+    let chord = try KeyboardChord.parse("Super+Shift+g", keyResolver: { _ in XCTFail("Do not reinterpret existing modified shortcuts"); return nil })
+    XCTAssertEqual(chord.keyCode, 5)
+    XCTAssertEqual(chord.flags, [.maskCommand, .maskShift])
+    XCTAssertNil(chord.text)
+  }
+
+  func testLayoutLookupMatchesSymbolsAtTheirActualPositionsAndModifiers() {
+    let translate: (CGKeyCode, CGEventFlags) -> String? = { code, flags in
+      if code == 92, flags.isEmpty { return "9" }
+      if code == 25, flags == .maskShift { return "9" }
+      if code == 0, flags.isEmpty { return "q" }
+      return nil
+    }
+    XCTAssertEqual(KeyboardLayout.findKey(for: "9", translate: translate), .init(keyCode: 25, flags: .maskShift))
+    XCTAssertEqual(KeyboardLayout.findKey(for: "q", translate: translate), .init(keyCode: 0, flags: []))
+    XCTAssertNil(KeyboardLayout.findKey(for: "😀", translate: translate))
+  }
+
   /// macOS 27 reads a background click's window-location stamp as a
   /// window-local, top-left point; earlier releases expected the screen point.
   func testBackgroundClickWindowLocationFollowsTheOSRelease() {
@@ -19,7 +70,7 @@ final class KeyboardChordTests: XCTestCase {
   func testGoToFolderBecomesSlashThenBackspaceForRemotePanels() throws {
     for spelling in ["Super+Shift+g", "cmd+shift+G", "Shift+Super_L+g"] {
       XCTAssertEqual(try KeyboardChord.parse(spelling).remotePanelEquivalent(),
-        [try KeyboardChord.parse("/"), try KeyboardChord.parse("BackSpace")])
+        [KeyboardChord(flags: [], keyCode: nil, text: "/"), try KeyboardChord.parse("BackSpace")])
     }
     XCTAssertNil(try KeyboardChord.parse("Return").remotePanelEquivalent())
     XCTAssertNil(try KeyboardChord.parse("Super+g").remotePanelEquivalent())

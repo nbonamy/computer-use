@@ -5,6 +5,32 @@ import XCTest
 
 final class PilotProtocolTests: XCTestCase {
   @MainActor
+  func testInvalidWindowTargetedClicksFailBeforeAnyCursorOrInputEffect() {
+    var effects = 0
+    let pilot = AccessibilityPilot(initialCursorPresenter: { effects += 1 })
+    let valid: [String: JSONValue] = ["app": .string("Example"), "window_id": .number(1),
+      "window_targeted": .bool(true), "x": .number(20), "y": .number(30)]
+    let invalid: [[String: JSONValue]] = [
+      ["app": .string("  ")], ["pid": .number(0)], ["pid": .number(0.5)], ["pid": .number(1e12)],
+      ["physical": .bool(true)], ["selector": .object([:])], ["element_index": .number(3)],
+      ["elementIndex": .number(3)], ["mouse_button": .string("right")], ["click_count": .number(2)],
+      ["accessibilityScope": .string("menu_bar")], ["window_targeted": .string("true")],
+      ["x": .number(.infinity)], ["y": .number(.nan)], ["x": .null]
+    ]
+    for patch in invalid {
+      let response = pilot.handle(PilotRequest(id: "bad-window-click", command: "click",
+        arguments: valid.merging(patch) { _, new in new }))
+      XCTAssertEqual(response.error?.code, "invalid_request")
+    }
+    for key in ["app", "window_id", "x", "y"] {
+      var arguments = valid
+      arguments.removeValue(forKey: key)
+      XCTAssertEqual(pilot.handle(PilotRequest(id: "missing-window-click", command: "click", arguments: arguments)).error?.code, "invalid_request")
+    }
+    XCTAssertEqual(effects, 0)
+  }
+
+  @MainActor
   func testTypingOnlyTypesSoAnyMethodFailsBeforeSideEffects() {
     var effects = 0
     let pilot = AccessibilityPilot(initialCursorPresenter: { effects += 1 })

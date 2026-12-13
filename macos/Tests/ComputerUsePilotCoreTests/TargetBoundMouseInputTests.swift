@@ -3,6 +3,25 @@ import XCTest
 @testable import ComputerUsePilotCore
 
 final class TargetBoundMouseInputTests: XCTestCase {
+  func testPhysicalTravelAdaptsToDistanceAndCapsLongMovesAtSixFrames() throws {
+    for (target, expectedFrames) in [(CGPoint.zero, 0), (CGPoint(x: 30, y: 0), 1),
+      (CGPoint(x: 360, y: 480), 5), (CGPoint(x: -10_000, y: 10_000), 6)] {
+      var pointer = CGPoint.zero
+      var pauses = 0
+      var clicks = 0
+      let input = TargetBoundMouseInput(
+        isTargetFocused: { $0 == 42 }, currentPointerLocation: { pointer },
+        postClicks: { point, _, _ in
+          XCTAssertEqual(point, target)
+          XCTAssertEqual(pointer, target)
+          clicks += 1
+        }, movePointer: { pointer = $0 }, movementPause: { pauses += 1 })
+      try input.click(at: target, clickCount: 1, targetPID: 42)
+      XCTAssertEqual(pauses, expectedFrames)
+      XCTAssertEqual(clicks, 1)
+    }
+  }
+
   // Failure modes: accidental physical input, clicks before movement finishes,
   // returning the pointer to its original position, and input after focus loss.
   func testPhysicalClickIsOptIn() throws {
@@ -77,7 +96,7 @@ final class TargetBoundMouseInputTests: XCTestCase {
 
   func testPhysicalClickStopsBeforeClickingIfFocusIsLostDuringMovement() {
     // Cover both interrupted travel and loss of focus immediately before the click.
-    for lossAfter in [1, 20] {
+    for loseAtDestination in [false, true] {
       var focused = true
       var clicked = false
       var movements = 0
@@ -85,9 +104,9 @@ final class TargetBoundMouseInputTests: XCTestCase {
         isTargetFocused: { _ in focused },
         currentPointerLocation: { .zero },
         postClicks: { _, _, _ in clicked = true },
-        movePointer: { _ in
+        movePointer: { point in
           movements += 1
-          if movements == lossAfter { focused = false }
+          if loseAtDestination ? point == CGPoint(x: 500, y: 400) : movements == 1 { focused = false }
         },
         movementPause: {}
       )
@@ -95,7 +114,8 @@ final class TargetBoundMouseInputTests: XCTestCase {
       XCTAssertThrowsError(try input.click(at: CGPoint(x: 500, y: 400), clickCount: 1, targetPID: 42)) {
         XCTAssertEqual($0 as? TargetBoundMouseInputError, .targetLostFocus)
       }
-      XCTAssertEqual(movements, lossAfter)
+      XCTAssertGreaterThan(movements, 0)
+      if !loseAtDestination { XCTAssertEqual(movements, 1) }
       XCTAssertFalse(clicked)
     }
   }

@@ -43,7 +43,12 @@ enum SyntheticAppFocus {
   /// (sandboxed Open/Save panels) are drawn by a service, not the app whose
   /// accessibility tree exposes them, and the public window list omits them.
   static func ownerPID(of element: AXUIElement) -> pid_t? {
-    guard let windowID = windowID(of: element), let mainConnection, let windowOwner,
+    guard let windowID = windowID(of: element) else { return nil }
+    return ownerPID(ofWindow: windowID)
+  }
+
+  static func ownerPID(ofWindow windowID: CGWindowID) -> pid_t? {
+    guard let mainConnection, let windowOwner,
       let connectionPSN, let processPID else { return nil }
     var connection: UInt32 = 0
     var psn = ProcessSerialNumber()
@@ -83,7 +88,25 @@ enum SyntheticAppFocus {
   /// AppKit routes pid-targeted mouse events by their window number, not by
   /// what is on screen under the shared pointer.
   static func clickEvents(at point: CGPoint, windowID: CGWindowID) -> [CGEvent] {
-    let stamp = windowBounds(windowID).map {
+    clickEvents(at: point, windowID: windowID, bounds: windowBounds(windowID))
+  }
+
+  static var canStampWindowLocation: Bool { setWindowLocation != nil }
+
+  /// Explicit coordinate targeting requires an unambiguous window-local stamp.
+  static func targetedClickEvents(at point: CGPoint, windowID: CGWindowID, bounds: CGRect) throws -> (CGEvent, CGEvent) {
+    guard setWindowLocation != nil else {
+      throw PilotRuntimeError(code: "action_unavailable", message: "Window-relative click routing is unavailable.")
+    }
+    let events = clickEvents(at: point, windowID: windowID, bounds: bounds)
+    guard events.count == 2 else {
+      throw PilotRuntimeError(code: "action_unavailable", message: "Could not construct both window click events.")
+    }
+    return (events[0], events[1])
+  }
+
+  private static func clickEvents(at point: CGPoint, windowID: CGWindowID, bounds: CGRect?) -> [CGEvent] {
+    let stamp = bounds.map {
       windowLocation(of: point, inWindowBounds: $0, osMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
     }
     return [NSEvent.EventType.leftMouseDown, .leftMouseUp].compactMap { type in

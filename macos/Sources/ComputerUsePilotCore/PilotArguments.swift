@@ -10,7 +10,7 @@ enum PilotArguments {
       "find_apps": ["query", "maxResults"], "launch_app": ["activate"], "focus_app": [],
       "get_app_state": ["rootElementIndex", "maxDepth", "maxNodes", "maxTextCharacters", "includeElements", "includeTree", "includeDebug", "includeScreenshot", "includeContextSnapshot", "disableDiff", "waitForText", "timeoutMs"],
       "screenshot": ["scope", "displayId"],
-      "click": indexed.union(["x", "y", "click_count", "mouse_button", "physical"]),
+      "click": indexed.union(["x", "y", "click_count", "mouse_button", "physical", "window_targeted"]),
       "dismiss": indexed, "set_value": indexed.union(["value", "text"]),
       "type_text": indexed.union(["text", "replace", "submit"]),
       "press_key": ["key"], "paste": ["text", "format"],
@@ -25,9 +25,24 @@ enum PilotArguments {
     guard unknown.isEmpty else {
       throw PilotRuntimeError(code: "invalid_request", message: "Unknown arguments for \(command): \(unknown.joined(separator: ", ")).")
     }
-    for key in ["replace", "submit", "physical", "includeScreenshot", "disableDiff"] {
+    for key in ["replace", "submit", "physical", "window_targeted", "includeScreenshot", "disableDiff"] {
       if let value = arguments[key], value.boolValue == nil {
         throw PilotRuntimeError(code: "invalid_request", message: "\(key) must be a boolean.")
+      }
+    }
+    if command == "click", arguments["window_targeted"]?.boolValue == true {
+      let hasApp = ["app", "bundleIdentifier", "path"].contains {
+        arguments[$0]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+      }
+      let hasPID = arguments["pid"]?.intValue.flatMap(pid_t.init(exactly:)).map { $0 > 0 } == true
+      guard (arguments["pid"] == nil ? hasApp : hasPID), let x = arguments["x"]?.numberValue, x.isFinite,
+        let y = arguments["y"]?.numberValue, y.isFinite,
+        arguments["physical"]?.boolValue != true,
+        indexed.isDisjoint(with: arguments.keys),
+        arguments["accessibilityScope"] == nil || arguments["accessibilityScope"]?.stringValue == "application",
+        arguments["mouse_button"] == nil || arguments["mouse_button"]?.stringValue == "left",
+        arguments["click_count"] == nil || arguments["click_count"]?.numberValue == 1 else {
+        throw PilotRuntimeError(code: "invalid_request", message: "window_targeted requires an explicit app, finite x/y, application scope and one left click; physical input and element selectors are not allowed.")
       }
     }
     if command == "select_option", arguments["option"]?.stringValue?.isEmpty != false {

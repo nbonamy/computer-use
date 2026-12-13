@@ -55,6 +55,19 @@ control, such as an Electron/web control that accepts `AXPress` without acting.
 Right and middle clicks are necessarily physical. Physical clicks and drags
 require the target app to remain frontmost and unobstructed.
 
+For a canvas, pass `window_targeted: true`, an explicit running app, its
+`window_id` and absolute screen coordinates `x`, `y` in logical points.
+This posts one left click directly to the window with asynchronous cursor
+feedback. It never falls back to physical input. Omit element targets and
+`physical: true`. Hidden apps, minimized windows and attached sheets are
+unsupported. The helper checks that the user's foreground app and key window
+stay the same. For a background app, choose its current key window
+(`is_key: true`). If the helper cannot confirm that window is ready, it
+returns `window_focus_failed` without clicking.
+A successful response has `dispatchAttempted: true` and
+`verified: false`. Check the resulting state before continuing or retrying,
+especially after `input_delivery_uncertain`.
+
 Physical clicks move the real pointer smoothly to the target and leave it there
 after clicking. Movement posts native mouse-move events, suppresses the virtual
 cursor halo and stops before clicking if the target app loses focus.
@@ -210,6 +223,9 @@ element the same way, with its `index`.
 `press_key` accepts a key or `+`-separated chord using X keysym-style names,
 for example `Return`, `Control_L+a`, or `Super_L+v`. Common aliases such as
 `Ctrl`, `Shift`, `Alt`, `Option`, `Command`, and `Cmd` are accepted.
+For a single unmodified character, the helper uses the current keyboard layout
+to choose a virtual key and any required modifiers. It prefers the main keyboard
+over the numeric keypad and preserves literal Unicode for unmapped characters.
 
 `drag` accepts `from_x`, `from_y`, `to_x`, and `to_y` in macOS global logical
 screen coordinates. `perform_secondary_action` accepts an action advertised on

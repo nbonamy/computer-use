@@ -16,9 +16,9 @@ struct KeyboardChord: Equatable, Sendable {
       if let text {
         let units = Array(text.utf16)
         event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-      } else {
-        event.flags = flags
       }
+      // HIDSystemState can carry the user's held modifiers even for a literal.
+      event.flags = flags
       return event
     }
   }
@@ -31,7 +31,7 @@ struct KeyboardChord: Equatable, Sendable {
     return [KeyboardChord(flags: [], keyCode: nil, text: "/"), KeyboardChord(flags: [], keyCode: 51, text: nil)]
   }
 
-  static func parse(_ value: String) throws -> KeyboardChord {
+  static func parse(_ value: String, keyResolver: (String) -> KeyboardLayout.Key? = KeyboardLayout.resolve) throws -> KeyboardChord {
     let parts = value.split(separator: "+", omittingEmptySubsequences: false)
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
     guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty }), let key = parts.last else {
@@ -52,7 +52,8 @@ struct KeyboardChord: Equatable, Sendable {
 
     if key.count == 1 {
       if flags.isEmpty {
-        return KeyboardChord(flags: flags, keyCode: nil, text: key)
+        let resolved = keyResolver(key)
+        return KeyboardChord(flags: resolved?.flags ?? [], keyCode: resolved?.keyCode, text: key)
       }
       guard let keyCode = keyCodes[key.lowercased()] else {
         throw PilotRuntimeError(code: "invalid_request", message: "The modified key \(key) is not supported.")

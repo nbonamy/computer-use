@@ -37,6 +37,9 @@ public final class AccessibilityPilot {
   private let targetAccessibilitySupport: TargetAccessibilitySupport
   private let stateHistory = AccessibilityStateHistory()
   private let windowTargets: WindowTargeting
+  private let accessibilityTrusted: () -> Bool
+  private let windowInput: WindowTargetedInput
+  private let physicalInput: TargetBoundMouseInput?
   private var elementBuckets: [CFHashCode: [(index: Int, element: AXUIElement)]] = [:]
   private var latestObservedElementIDsByPID: [pid_t: Set<Int>] = [:]
   private var nextElementIndex = 0
@@ -49,6 +52,9 @@ public final class AccessibilityPilot {
     self.initialCursorPresenter = { cursorOverlay.showAtMainScreenCenter() }
     self.screenCapturer = MacScreenCapturer()
     self.windowTargets = WindowTargeting()
+    self.accessibilityTrusted = AXIsProcessTrusted
+    self.windowInput = WindowTargetedInput()
+    self.physicalInput = nil
     self.targetAccessibilitySupport = TargetAccessibilitySupport()
   }
 
@@ -57,12 +63,18 @@ public final class AccessibilityPilot {
     initialCursorPresenter: @escaping () -> Void,
     screenCapturer: ScreenCapturing = MacScreenCapturer(),
     targetAccessibilitySupport: TargetAccessibilitySupport = TargetAccessibilitySupport(),
-    windowTargets: WindowTargeting = WindowTargeting()
+    windowTargets: WindowTargeting = WindowTargeting(),
+    accessibilityTrusted: @escaping () -> Bool = AXIsProcessTrusted,
+    windowInput: WindowTargetedInput = WindowTargetedInput(),
+    physicalInput: TargetBoundMouseInput? = nil
   ) {
     self.cursorOverlay = cursorOverlay
     self.initialCursorPresenter = initialCursorPresenter
     self.screenCapturer = screenCapturer
     self.windowTargets = windowTargets
+    self.accessibilityTrusted = accessibilityTrusted
+    self.windowInput = windowInput
+    self.physicalInput = physicalInput
     self.targetAccessibilitySupport = targetAccessibilitySupport
   }
 
@@ -81,6 +93,10 @@ public final class AccessibilityPilot {
       return .failure(id: request.id, code: error.code, message: error.message)
     } catch {
       return .failure(id: request.id, code: "invalid_request", message: error.localizedDescription)
+    }
+    // This route owns its cursor feedback and never enters foreground app preparation.
+    if request.command == "click", request.arguments["window_targeted"]?.boolValue == true {
+      return accessibilityGuard(id: request.id) { try windowTargetedClick(arguments: request.arguments) }
     }
     if request.command == "click" && (physicalClickRequested(request.arguments) || (try? mouseButtonArgument(request.arguments)) != .left) {
       _ = cursorOverlay.hideForCapture()
@@ -167,7 +183,7 @@ public final class AccessibilityPilot {
   }
 
   private func accessibilityGuard(id: String?, operation: () throws -> JSONValue) -> PilotResponse {
-    guard AXIsProcessTrusted() else {
+    guard accessibilityTrusted() else {
       return .failure(
         id: id,
         code: "accessibility_not_granted",
@@ -611,6 +627,33 @@ public final class AccessibilityPilot {
     }
 
     return .object(result)
+  }
+
+  private func windowTargetedClick(arguments: [String: JSONValue]) throws -> JSONValue {
+    let app = try runningApplication(arguments: arguments, allowLaunch: false)
+    let pid = app.processIdentifier
+    let root = AXUIElementCreateApplication(pid)
+    let requested = try requiredWindowID(arguments)
+    let point = try coordinatePoint(arguments: arguments)
+    let nativeID = try windowInput.click(at: point, pid: pid, windows: windowTargets, resolve: {
+      guard !app.isTerminated, !app.isHidden else {
+        throw PilotRuntimeError(code: "window_not_found", message: "The selected application is hidden or no longer running.")
+      }
+      return try windowTargets.clickWindow(app: root, pid: pid, requested: requested)
+    }, feedback: {
+      // Keep the overlay animating without holding the request for its duration.
+      if arguments["showCursor"]?.boolValue != false {
+        didPresentInitialCursor = true
+        _ = cursorOverlay.showClick(at: point)
+      }
+    })
+    pendingSettleAtByPID[pid] = Date()
+    return .object([
+      "method": .string("window_targeted"), "success": .bool(true),
+      "dispatchAttempted": .bool(true), "verified": .bool(false),
+      "nativeWindowID": .number(Double(nativeID)), "dispatchPID": .number(Double(pid)),
+      "x": .number(point.x), "y": .number(point.y), "click_count": .number(1)
+    ])
   }
 
   private func click(arguments: [String: JSONValue]) throws -> JSONValue {
@@ -1078,7 +1121,8 @@ public final class AccessibilityPilot {
     return (element, rootElementIndex, "element[\(rootElementIndex)]", rootElementIndex)
   }
 
-  private func runningApplication(arguments: [String: JSONValue]) throws -> NSRunningApplication {
+  private func runningApplication(arguments: [String: JSONValue], allowLaunch: Bool = true) throws -> NSRunningApplication {
+    let unavailable = PilotRuntimeError(code: "app_not_found", message: "Select a running application.")
     if let pid = try processIdentifierArgument(arguments) {
       guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else {
         throw PilotRuntimeError(
@@ -1095,6 +1139,7 @@ public final class AccessibilityPilot {
       }) {
         return app
       }
+      guard allowLaunch else { throw unavailable }
       return try launchInstalledApplication(matching: bundleIdentifier)
     }
 
@@ -1105,6 +1150,7 @@ public final class AccessibilityPilot {
       }) {
         return app
       }
+      guard allowLaunch else { throw unavailable }
       _ = try launchApp(arguments: ["path": .string(targetPath), "activate": .bool(true)])
       guard let app = runningApplication(bundleIdentifier: nil, path: targetPath) else {
         throw PilotRuntimeError(code: "app_not_found", message: "Launched app at \(appPath) did not become available.")
@@ -1118,9 +1164,11 @@ public final class AccessibilityPilot {
       }) {
         return app
       }
+      guard allowLaunch else { throw unavailable }
       return try launchInstalledApplication(matching: appName)
     }
 
+    guard allowLaunch else { throw unavailable }
     return try frontmostApplication()
   }
 
@@ -2268,7 +2316,7 @@ public final class AccessibilityPilot {
     button: CGMouseButton = .left,
     targetPID: pid_t
   ) throws {
-    let input = targetBoundMouseInput()
+    let input = physicalInput ?? targetBoundMouseInput()
     do {
       try input.click(at: point, clickCount: clickCount, button: button, targetPID: targetPID)
     } catch TargetBoundMouseInputError.targetLostFocus {

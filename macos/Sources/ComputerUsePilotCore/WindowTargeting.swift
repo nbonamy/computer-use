@@ -83,8 +83,27 @@ final class WindowTargeting {
     try selection.resolve(pid: pid, requested: requested, windows: windows(app))
   }
 
+  func clickWindow(app: AXUIElement, pid: pid_t, requested: Int) throws -> (AXUIElement, CGRect) {
+    let window = try resolve(app: app, pid: pid, requested: requested).element
+    guard attribute(window, kAXMinimizedAttribute) as? Bool == false,
+      let children = attribute(window, kAXChildrenAttribute) as? [AXUIElement],
+      children.allSatisfy({ child in
+        guard let role = attribute(child, kAXRoleAttribute) as? String else { return false }
+        return role != kAXSheetRole
+      }),
+      let frame = bounds(window), frame.origin.x.isFinite, frame.origin.y.isFinite,
+      frame.size.width.isFinite, frame.size.height.isFinite, frame.size.width > 0, frame.size.height > 0 else {
+      throw PilotRuntimeError(code: "window_mismatch", message: "A visible window with known bounds and no attached sheet is required.")
+    }
+    return (window, frame)
+  }
+
+  func focusedWindow(of app: AXUIElement) -> AXUIElement? {
+    elementAttribute(app, kAXFocusedWindowAttribute)
+  }
+
   func list(app: AXUIElement, pid: pid_t) -> [JSONValue] {
-    let focused = elementAttribute(app, kAXFocusedWindowAttribute)
+    let focused = focusedWindow(of: app)
     return windows(app).map { window in
       let id = selection.id(for: window, pid: pid)
       var result = description(window, id: id).objectValue ?? [:]
@@ -206,7 +225,7 @@ final class WindowTargeting {
   /// AXWindows still lists only their parent. Require a verified attachment;
   /// a different ordinary window or an unrelated sheet is never a substitute.
   func keyboardWindow(_ window: AXUIElement, app: AXUIElement) -> AXUIElement? {
-    guard let focused = elementAttribute(app, kAXFocusedWindowAttribute) else { return nil }
+    guard let focused = focusedWindow(of: app) else { return nil }
     if CFEqual(focused, window) { return focused }
     guard attribute(focused, kAXRoleAttribute) as? String == kAXSheetRole,
       contains(focused, window: window) else { return nil }

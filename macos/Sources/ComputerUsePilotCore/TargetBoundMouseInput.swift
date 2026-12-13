@@ -22,11 +22,15 @@ struct TargetBoundMouseInput {
       throw TargetBoundMouseInputError.targetLostFocus
     }
     let pointerLocation = currentPointerLocation()
-    for step in 1...20 {
+    let distance = hypot(point.x - pointerLocation.x, point.y - pointerLocation.y)
+    // Keep short moves brief and long moves visibly smooth without making
+    // every click wait for twenty frames. An already placed pointer stays put.
+    let frames = distance == 0 ? 0 : Int(min(6, ceil(distance / 120)))
+    for step in 0..<frames {
       guard isTargetFocused(targetPID) else {
         throw TargetBoundMouseInputError.targetLostFocus
       }
-      let progress = CGFloat(step) / 20
+      let progress = CGFloat(step + 1) / CGFloat(frames)
       let eased = progress * progress * (3 - 2 * progress)
       movePointer(CGPoint(
         x: pointerLocation.x + (point.x - pointerLocation.x) * eased,
