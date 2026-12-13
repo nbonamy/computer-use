@@ -15,5 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run Swift tests
         run: swift test --package-path macos
-      - name: Build release binary
-        run: swift build --package-path macos -c release
+      - name: Build and verify packaged app
+        run: |
+          bash macos/scripts/package-artifact.sh --version "$(cat macos/VERSION)" --output dist
+          bash macos/scripts/test-package.sh dist/*.tar.gz

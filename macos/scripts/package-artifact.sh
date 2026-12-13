@@ -19,7 +19,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]] || usage
+[[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)([-.][0-9A-Za-z.-]+)?$ ]] || usage
+MARKETING_VERSION="${BASH_REMATCH[1]}"
+[[ "$MARKETING_VERSION" == "$(<"$PACKAGE_DIR/VERSION")" ]] || {
+  echo "Release $VERSION does not match the helper version in macos/VERSION." >&2
+  exit 1
+}
 if [[ "$OUTPUT_DIR" != /* ]]; then OUTPUT_DIR="$PWD/$OUTPUT_DIR"; fi
 
 cd "$PACKAGE_DIR"
@@ -37,7 +42,7 @@ mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/Resources" "$STAGE_DIR/scripts" "$STAGE_DI
 cp "$BIN_PATH" "$STAGE_DIR/bin/computer-use-pilot"
 cp "$RESOURCE_PATH" "$STAGE_DIR/Resources/computer-use-cursor.svg"
 cp "$SCRIPT_DIR/package-app.sh" "$STAGE_DIR/scripts/package-app.sh"
-cp "$PACKAGE_DIR/Bundle/Info.plist" "$STAGE_DIR/Bundle/Info.plist"
+sed "s|__VERSION__|$MARKETING_VERSION|g" "$PACKAGE_DIR/Bundle/Info.plist" > "$STAGE_DIR/Bundle/Info.plist"
 chmod 755 "$STAGE_DIR/bin/computer-use-pilot" "$STAGE_DIR/scripts/package-app.sh"
 printf '%s\n' "$VERSION" > "$STAGE_DIR/VERSION"
 tar -C "$STAGE_PARENT" -czf "$ARCHIVE_PATH" "$(basename "$STAGE_DIR")"

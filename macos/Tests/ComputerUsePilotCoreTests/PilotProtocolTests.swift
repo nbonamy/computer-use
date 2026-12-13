@@ -372,7 +372,10 @@ final class PilotProtocolTests: XCTestCase {
     XCTAssertEqual(response.ok, true)
     XCTAssertNotNil(response.result?.objectValue?["accessibilityTrusted"]?.boolValue)
     XCTAssertNotNil(response.result?.objectValue?["screenCaptureTrusted"]?.boolValue)
-    XCTAssertEqual(response.result?.objectValue?["version"]?.stringValue, "3.3.0")
+    let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let version = try String(contentsOf: package.appendingPathComponent("VERSION"), encoding: .utf8)
+    XCTAssertEqual(response.result?.objectValue?["version"]?.stringValue, version.trimmingCharacters(in: .whitespacesAndNewlines))
     XCTAssertNil(response.result?.objectValue?["protocol"])
   }
 

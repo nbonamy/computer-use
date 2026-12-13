@@ -19,6 +19,8 @@ jobs:
         run: |
           VERSION="$(echo "$GITHUB_REF_NAME" | sed 's/^v//')"
           bash macos/scripts/package-artifact.sh --version "$VERSION" --output dist
+      - name: Verify packaged app before publishing
+        run: bash macos/scripts/test-package.sh dist/*.tar.gz
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:

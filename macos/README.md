@@ -27,6 +27,11 @@ scripts/build-app.sh \
 
 Optional `--output /absolute/path` selects the output directory. The command prints the generated `.app` path.
 
+For each release, update `macos/VERSION` and the helper’s `status` version
+together. Increment the integer `CFBundleVersion` in `Bundle/Info.plist` once.
+Both local and release bundles use the package’s numeric version for
+`CFBundleShortVersionString`.
+
 ## Protocol
 
 Every request has an `id`, `command`, and optional `arguments`. Every response repeats the `id` and has either `ok: true` with `result`, or `ok: false` with a stable structured error.

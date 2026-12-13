@@ -46,6 +46,9 @@ OUTPUT_DIR="$(resolve_path "$OUTPUT_DIR")"
 [[ -x "$BINARY_PATH" ]] || { echo "Computer Use binary not executable: $BINARY_PATH" >&2; exit 2; }
 [[ -f "$RESOURCE_DIR/computer-use-cursor.svg" ]] || { echo "Computer Use cursor resource not found." >&2; exit 2; }
 [[ -f "$PACKAGE_DIR/Bundle/Info.plist" ]] || { echo "Bundle template not found." >&2; exit 2; }
+VERSION="$(<"$PACKAGE_DIR/VERSION")"
+[[ "$VERSION" =~ ^([0-9]+\.[0-9]+\.[0-9]+)([-.][0-9A-Za-z.-]+)?$ ]] || { echo "Invalid package version." >&2; exit 2; }
+MARKETING_VERSION="${BASH_REMATCH[1]}"
 
 APP_DIR="$OUTPUT_DIR/$APP_NAME.app"
 CONTENTS_DIR="$APP_DIR/Contents"
@@ -62,6 +65,7 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$BINARY_PATH" "$MACOS_DIR/computer-use-pilot"
 cp "$RESOURCE_DIR/computer-use-cursor.svg" "$RESOURCES_DIR/computer-use-cursor.svg"
 sed -e "s|__APP_NAME__|$APP_NAME|g" -e "s|__BUNDLE_IDENTIFIER__|$BUNDLE_IDENTIFIER|g" "$PACKAGE_DIR/Bundle/Info.plist" > "$CONTENTS_DIR/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$MARKETING_VERSION" "$CONTENTS_DIR/Info.plist"
 cp "$ICON_PATH" "$RESOURCES_DIR/icon.icns"
 chmod 755 "$MACOS_DIR/computer-use-pilot"
 codesign --force --sign - --identifier "$BUNDLE_IDENTIFIER" "$APP_DIR" >/dev/null
