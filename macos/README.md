@@ -36,7 +36,7 @@ Both local and release bundles use the package’s numeric version for
 
 Every request has an `id`, `command`, and optional `arguments`. Every response repeats the `id` and has either `ok: true` with `result`, or `ok: false` with a stable structured error.
 
-`status` reports the release version as `3.3.1`. This is diagnostic product
+`status` reports the release version as `3.3.2`. This is diagnostic product
 metadata, not a negotiated protocol version: a consumer ships the exact helper
 binary and adapter it was built against as one release unit.
 
