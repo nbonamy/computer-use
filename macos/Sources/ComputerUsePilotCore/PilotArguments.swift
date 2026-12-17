@@ -8,8 +8,8 @@ enum PilotArguments {
       "ping": [], "status": [], "list_apps": [], "list_windows": [],
       "request_accessibility": ["prompt", "openSettings"], "request_screen_capture": [],
       "find_apps": ["query", "maxResults"], "launch_app": ["activate"], "focus_app": [],
-      "get_app_state": ["rootElementIndex", "maxDepth", "maxNodes", "maxTextCharacters", "includeElements", "includeTree", "includeDebug", "includeScreenshot", "includeContextSnapshot", "disableDiff", "waitForText", "timeoutMs"],
-      "screenshot": ["scope", "displayId"],
+      "get_app_state": ["imageFormat", "maxImageWidth", "rootElementIndex", "maxDepth", "maxNodes", "maxTextCharacters", "includeElements", "includeTree", "includeDebug", "includeScreenshot", "includeContextSnapshot", "disableDiff", "waitForText", "timeoutMs"],
+      "screenshot": ["imageFormat", "maxImageWidth", "scope", "displayId"],
       "click": indexed.union(["x", "y", "click_count", "mouse_button", "physical", "window_targeted"]),
       "dismiss": indexed, "set_value": indexed.union(["value", "text"]),
       "type_text": indexed.union(["text", "replace", "submit"]),
@@ -25,6 +25,7 @@ enum PilotArguments {
     guard unknown.isEmpty else {
       throw PilotRuntimeError(code: "invalid_request", message: "Unknown arguments for \(command): \(unknown.joined(separator: ", ")).")
     }
+    if command == "get_app_state" || command == "screenshot" { _ = try CaptureOptions(arguments) }
     for key in ["replace", "submit", "physical", "window_targeted", "includeScreenshot", "disableDiff"] {
       if let value = arguments[key], value.boolValue == nil {
         throw PilotRuntimeError(code: "invalid_request", message: "\(key) must be a boolean.")

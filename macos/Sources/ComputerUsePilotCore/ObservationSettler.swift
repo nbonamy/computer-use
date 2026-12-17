@@ -2,6 +2,12 @@ import Foundation
 
 /// Bounded stability detection; quiet AX state is evidence, not proof of application success.
 struct ObservationSettler {
+  static func isControlProbe(_ arguments: [String: JSONValue]) -> Bool {
+    arguments["rootElementIndex"] != nil && arguments["maxDepth"]?.intValue == 0
+      && arguments["includeScreenshot"]?.boolValue == false && arguments["disableDiff"]?.boolValue == true
+      && arguments["waitForText"] == nil && arguments["accessibilityScope"]?.stringValue != "menu_bar"
+  }
+
   static func isLoading(role: String?, busy: Bool, loaded: Bool?, progress: Double?) -> Bool {
     busy || (role == "AXWebArea" && (loaded == false || progress.map { $0 < 1 } == true))
   }

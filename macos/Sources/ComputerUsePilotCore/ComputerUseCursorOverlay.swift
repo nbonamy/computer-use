@@ -4,7 +4,8 @@ import Foundation
 import QuartzCore
 
 func computerUseCursorAnimationDuration(for distance: CGFloat) -> TimeInterval {
-  min(0.55, max(0.16, TimeInterval(distance / 1_400)))
+  guard distance >= 0.5 else { return 0 }
+  return min(0.25, max(0.15, TimeInterval(distance / 4_000)))
 }
 
 @MainActor
@@ -221,11 +222,9 @@ private final class ComputerUseCursorCanvasView: NSView {
     let destination = cursorLayer.position
     let distance = hypot(destination.x - start.x, destination.y - start.y)
 
-    guard animated, distance >= 0.5 else {
-      return 0
-    }
+    let duration = animated ? computerUseCursorAnimationDuration(for: distance) : 0
+    guard duration > 0 else { return 0 }
 
-    let duration = computerUseCursorAnimationDuration(for: distance)
     let position = CABasicAnimation(keyPath: "position")
     position.fromValue = start
     position.toValue = destination
@@ -242,7 +241,7 @@ private final class ComputerUseCursorCanvasView: NSView {
     let opacity = CABasicAnimation(keyPath: "opacity")
     opacity.fromValue = 0.25
     opacity.toValue = 1
-    opacity.duration = 0.22
+    opacity.duration = 0.12
     opacity.timingFunction = CAMediaTimingFunction(name: .easeOut)
 
     cursorLayer.add(opacity, forKey: "computer-use-opacity")

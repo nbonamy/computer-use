@@ -2,6 +2,21 @@ import XCTest
 @testable import ComputerUsePilotCore
 
 final class ObservationOptimizationTests: XCTestCase {
+  func testOnlyDirectControlReadsCanSkipPendingWindowSettlement() {
+    let probe: [String: JSONValue] = ["rootElementIndex": .number(58), "maxDepth": .number(0),
+      "includeScreenshot": .bool(false), "disableDiff": .bool(true)]
+    XCTAssertTrue(ObservationSettler.isControlProbe(probe))
+    for key in probe.keys {
+      XCTAssertFalse(ObservationSettler.isControlProbe(probe.filter { $0.key != key }))
+    }
+    for (key, value) in ["maxDepth": JSONValue.number(1), "includeScreenshot": .bool(true),
+                        "waitForText": .string("Done"), "accessibilityScope": .string("menu_bar")] {
+      var args = probe
+      args[key] = value
+      XCTAssertFalse(ObservationSettler.isControlProbe(args))
+    }
+  }
+
   func testQuietButUnloadedWebDocumentIsNotReady() {
     for (loaded, progress) in [(false, 1.0), (true, 0.6)] {
       var settler = ObservationSettler()

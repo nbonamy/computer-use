@@ -3,13 +3,55 @@ import CoreGraphics
 import Foundation
 import ScreenCaptureKit
 
+struct CaptureOptions {
+  let jpeg: Bool
+  let maxWidth: Int?
+
+  init(_ arguments: [String: JSONValue]) throws {
+    let format = arguments["imageFormat"] ?? .string("png")
+    guard format == .string("jpeg") || format == .string("png") else {
+      throw PilotRuntimeError(code: "invalid_request", message: "imageFormat must be png or jpeg.")
+    }
+    jpeg = format == .string("jpeg")
+    if let value = arguments["maxImageWidth"] {
+      guard let width = value.intValue, (320...16384).contains(width) else {
+        throw PilotRuntimeError(code: "invalid_request", message: "maxImageWidth must be an integer from 320 to 16384.")
+      }
+      maxWidth = width
+    } else {
+      maxWidth = nil
+    }
+  }
+
+  func size(width: Int, height: Int) -> CGSize {
+    guard let maxWidth, width > maxWidth else { return CGSize(width: width, height: height) }
+    return CGSize(width: CGFloat(maxWidth), height: max(1, (CGFloat(height) * CGFloat(maxWidth) / CGFloat(width)).rounded()))
+  }
+
+  func encode(_ image: CGImage, logicalWidth: CGFloat) throws -> JSONValue {
+    let representation = NSBitmapImageRep(cgImage: image)
+    let properties: [NSBitmapImageRep.PropertyKey: Any] = jpeg ? [.compressionFactor: 0.7] : [:]
+    guard let data = representation.representation(using: jpeg ? .jpeg : .png, properties: properties) else {
+      throw PilotRuntimeError(code: "screen_capture_failed", message: "Could not encode the screenshot.")
+    }
+    let scaleFactor = logicalWidth > 0 ? Double(image.width) / Double(logicalWidth) : 1
+    return .object([
+      "dataBase64": .string(data.base64EncodedString()),
+      "height": .number(Double(image.height)),
+      "mimeType": .string(jpeg ? "image/jpeg" : "image/png"),
+      "scaleFactor": .number(scaleFactor),
+      "width": .number(Double(image.width))
+    ])
+  }
+}
+
 @MainActor
 protocol ScreenCapturing {
   var isTrusted: Bool { get }
 
   func requestAccess() -> Bool
-  func captureScreen(displayID: CGDirectDisplayID?) throws -> JSONValue
-  func captureWindow(application: NSRunningApplication, target: WindowCaptureTarget) throws -> JSONValue
+  func captureScreen(displayID: CGDirectDisplayID?, options: CaptureOptions) throws -> JSONValue
+  func captureWindow(application: NSRunningApplication, target: WindowCaptureTarget, options: CaptureOptions) throws -> JSONValue
 }
 
 @MainActor
@@ -22,7 +64,7 @@ final class MacScreenCapturer: ScreenCapturing {
     CGRequestScreenCaptureAccess()
   }
 
-  func captureScreen(displayID requestedDisplayID: CGDirectDisplayID?) throws -> JSONValue {
+  func captureScreen(displayID requestedDisplayID: CGDirectDisplayID?, options: CaptureOptions) throws -> JSONValue {
     try requireAccess()
     let displayID = requestedDisplayID ?? CGMainDisplayID()
     let content = try shareableContent()
@@ -30,10 +72,10 @@ final class MacScreenCapturer: ScreenCapturing {
       throw PilotRuntimeError(code: "screen_not_found", message: "Could not find active display \(displayID).")
     }
     let filter = SCContentFilter(display: display, excludingWindows: [])
-    let image = try captureImage(filter: filter)
+    let image = try captureImage(filter: filter, options: options)
     let bounds = display.frame
     return .object([
-      "image": try imageDescription(image, logicalWidth: bounds.width),
+      "image": try options.encode(image, logicalWidth: bounds.width),
       "scope": .string("screen"),
       "screen": .object([
         "bounds": rectDescription(bounds),
@@ -44,7 +86,7 @@ final class MacScreenCapturer: ScreenCapturing {
     ])
   }
 
-  func captureWindow(application: NSRunningApplication, target: WindowCaptureTarget) throws -> JSONValue {
+  func captureWindow(application: NSRunningApplication, target: WindowCaptureTarget, options: CaptureOptions) throws -> JSONValue {
     try requireAccess()
     let content = try shareableContent()
     let matches = content.windows.filter {
@@ -56,12 +98,12 @@ final class MacScreenCapturer: ScreenCapturing {
       throw PilotRuntimeError(code: "window_capture_ambiguous", message: "Cannot uniquely match the selected accessibility window for capture. No other window was captured.")
     }
     let filter = SCContentFilter(desktopIndependentWindow: window)
-    let image = try captureImage(filter: filter)
+    let image = try captureImage(filter: filter, options: options)
     let bounds = window.frame
 
     return .object([
       "app": runningApplicationDescription(application),
-      "image": try imageDescription(image, logicalWidth: bounds.width),
+      "image": try options.encode(image, logicalWidth: bounds.width),
       "scope": .string("window"),
       "window_id": .number(Double(target.windowID)),
       "success": .bool(true),
@@ -94,11 +136,13 @@ final class MacScreenCapturer: ScreenCapturing {
     }
   }
 
-  private func captureImage(filter: SCContentFilter) throws -> CGImage {
+  private func captureImage(filter: SCContentFilter, options: CaptureOptions) throws -> CGImage {
     let configuration = SCStreamConfiguration()
     let scale = max(CGFloat(filter.pointPixelScale), 1)
-    configuration.width = max(Int(filter.contentRect.width * scale), 1)
-    configuration.height = max(Int(filter.contentRect.height * scale), 1)
+    let size = options.size(width: max(Int(filter.contentRect.width * scale), 1),
+      height: max(Int(filter.contentRect.height * scale), 1))
+    configuration.width = Int(size.width)
+    configuration.height = Int(size.height)
     configuration.showsCursor = false
     configuration.ignoreShadowsSingleWindow = true
     let result = CallbackResultBox<CGImage>()
@@ -110,21 +154,6 @@ final class MacScreenCapturer: ScreenCapturing {
     } catch {
       throw PilotRuntimeError(code: "screen_capture_failed", message: error.localizedDescription)
     }
-  }
-
-  private func imageDescription(_ image: CGImage, logicalWidth: CGFloat) throws -> JSONValue {
-    let representation = NSBitmapImageRep(cgImage: image)
-    guard let png = representation.representation(using: .png, properties: [:]) else {
-      throw PilotRuntimeError(code: "screen_capture_failed", message: "Could not encode the screenshot.")
-    }
-    let scaleFactor = logicalWidth > 0 ? Double(image.width) / Double(logicalWidth) : 1
-    return .object([
-      "dataBase64": .string(png.base64EncodedString()),
-      "height": .number(Double(image.height)),
-      "mimeType": .string("image/png"),
-      "scaleFactor": .number(scaleFactor),
-      "width": .number(Double(image.width))
-    ])
   }
 
   private func rectDescription(_ rect: CGRect) -> JSONValue {

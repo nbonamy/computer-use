@@ -254,9 +254,9 @@ public final class AccessibilityPilot {
       let app = try runningApplication(arguments: arguments)
       let window = try selectedWindow(arguments: arguments)
       return try screenCapturer.captureWindow(application: app,
-        target: windowTargets.captureTarget(window.element, id: window.id))
+        target: windowTargets.captureTarget(window.element, id: window.id), options: CaptureOptions(arguments))
     case "screen":
-      return try screenCapturer.captureScreen(displayID: try displayIdentifierArgument(arguments))
+      return try screenCapturer.captureScreen(displayID: try displayIdentifierArgument(arguments), options: CaptureOptions(arguments))
     default:
       throw PilotRuntimeError(code: "invalid_request", message: "scope must be window or screen.")
     }
@@ -587,11 +587,11 @@ public final class AccessibilityPilot {
     }
     if arguments["includeScreenshot"]?.boolValue != false && !includeMacChrome {
       do {
-        result["screenshot"] = try screenshot(arguments: [
-          "pid": .number(Double(app.processIdentifier)),
-          "scope": .string("window"),
-          "window_id": result["window_id"] ?? .null
-        ])
+        var capture = arguments
+        capture["pid"] = .number(Double(app.processIdentifier))
+        capture["scope"] = .string("window")
+        capture["window_id"] = result["window_id"]
+        result["screenshot"] = try screenshot(arguments: capture)
       } catch let error as PilotRuntimeError {
         result["screenshot"] = .null
         result["screenshotError"] = .object([
@@ -641,10 +641,9 @@ public final class AccessibilityPilot {
       }
       return try windowTargets.clickWindow(app: root, pid: pid, requested: requested)
     }, feedback: {
-      // Keep the overlay animating without holding the request for its duration.
       if arguments["showCursor"]?.boolValue != false {
         didPresentInitialCursor = true
-        _ = cursorOverlay.showClick(at: point)
+        showComputerUseCursor(at: point)
       }
     })
     pendingSettleAtByPID[pid] = Date()
@@ -678,8 +677,9 @@ public final class AccessibilityPilot {
           "target": describeElement(element, path: "target")
         ])
       }
-      if let point = try? centerPoint(of: element) {
+      if arguments["showCursor"]?.boolValue != false, let point = try? centerPoint(of: element) {
         showComputerUseCursor(at: point)
+        try validateWindow(element, arguments: arguments)
       }
       let method = try activateElement(element, clickCount: clickCount)
       return .object([
@@ -698,7 +698,7 @@ public final class AccessibilityPilot {
     // Show the intended Computer Use position even when the coordinate does
     // not resolve to an actionable Accessibility element. This keeps the
     // software cursor useful for previews and makes failed actions observable.
-    if !physical { showComputerUseCursor(at: point) }
+    if !physical && arguments["showCursor"]?.boolValue != false { showComputerUseCursor(at: point) }
     let method: String
     if physical {
       try postMouseClick(
@@ -1047,8 +1047,9 @@ public final class AccessibilityPilot {
     let pages = try optionalIntegerArgument(arguments, "pages", minimum: 1) ?? 1
 
     if let element = try elementByOptionalIndex(arguments: arguments) {
-      if let point = try? centerPoint(of: element) {
+      if arguments["showCursor"]?.boolValue != false, let point = try? centerPoint(of: element) {
         showComputerUseCursor(at: point)
+        try validateWindow(element, arguments: arguments)
       }
       let action: String
       switch direction {
@@ -1192,6 +1193,8 @@ public final class AccessibilityPilot {
   }
 
   private func settleBeforeObservation(app: NSRunningApplication, root: AXUIElement, arguments: [String: JSONValue]) -> JSONValue? {
+    // A form verifies one value immediately. Keep the pending settle for its final page observation.
+    if ObservationSettler.isControlProbe(arguments) { return nil }
     let actionAt = pendingSettleAtByPID.removeValue(forKey: app.processIdentifier)
     let expected = arguments["waitForText"]?.stringValue
     guard actionAt != nil || expected != nil else { return nil }
@@ -1215,29 +1218,36 @@ public final class AccessibilityPilot {
       "elapsedMs": .number(Date().timeIntervalSince(start) * 1000)])
   }
 
+  private static let readinessAttributes = [kAXRoleAttribute, kAXTitleAttribute, kAXValueAttribute,
+    kAXDescriptionAttribute, kAXElementBusyAttribute, kAXChildrenAttribute]
+
+  // Unsupported attributes have an AX error placeholder at their original index.
+  private func readinessValues(_ element: AXUIElement) -> [CFTypeRef?] {
+    let names = Self.readinessAttributes
+    var result: CFArray?
+    if AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &result) == .success,
+       let values = result as? [CFTypeRef], values.count == names.count {
+      return values
+    }
+    return names.map { windowTargets.attribute(element, $0) }
+  }
+
   private func sampleReadiness(_ element: AXUIElement, depth: Int, remaining: inout Int, parts: inout [String], busy: inout Bool, deadline: Date) {
     guard remaining > 0, depth < 24, Date() < deadline else { return }
     remaining -= 1
-    let role = stringAttribute(element, kAXRoleAttribute)
+    let values = readinessValues(element)
+    let role = values[0] as? String
     if let role { parts.append(role) }
-    for attribute in [kAXTitleAttribute, kAXValueAttribute, kAXDescriptionAttribute] {
-      var value: CFTypeRef?
-      if AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success, let value = value as? String {
-        parts.append(String(value.prefix(500)))
-      }
+    for case let text as String in values[1...3] {
+      parts.append(String(text.prefix(500)))
     }
-    var value: CFTypeRef?
-    _ = AXUIElementCopyAttributeValue(element, kAXElementBusyAttribute as CFString, &value)
     // WebKit exposes document loading separately from AXElementBusy.
     let isWeb = role == "AXWebArea"
     let loaded = isWeb ? windowTargets.attribute(element, "AXLoaded") as? Bool : nil
     let progress = isWeb ? windowTargets.attribute(element, "AXLoadingProgress") as? Double : nil
-    if ObservationSettler.isLoading(role: role, busy: value as? Bool == true, loaded: loaded, progress: progress) { busy = true }
-    var children: CFTypeRef?
-    if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success {
-      for child in (children as? [AXUIElement] ?? []).prefix(remaining) {
-        sampleReadiness(child, depth: depth + 1, remaining: &remaining, parts: &parts, busy: &busy, deadline: deadline)
-      }
+    if ObservationSettler.isLoading(role: role, busy: values[4] as? Bool == true, loaded: loaded, progress: progress) { busy = true }
+    for child in (values[5] as? [AXUIElement] ?? []).prefix(remaining) {
+      sampleReadiness(child, depth: depth + 1, remaining: &remaining, parts: &parts, busy: &busy, deadline: deadline)
     }
   }
 
@@ -2429,7 +2439,7 @@ public final class AccessibilityPilot {
         guard let expectedElement else { return true }
         return editableHasFocus(expectedElement, app: appRoot)
       },
-      pauseBetweenCharacters: { usleep(5_000) },
+      pauseBetweenCharacters: { usleep($0) },
       postCharacter: { [self] character in
         switch character {
         case "\n", "\r":

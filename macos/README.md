@@ -62,8 +62,8 @@ require the target app to remain frontmost and unobstructed.
 
 For a canvas, pass `window_targeted: true`, an explicit running app, its
 `window_id` and absolute screen coordinates `x`, `y` in logical points.
-This posts one left click directly to the window with asynchronous cursor
-feedback. It never falls back to physical input. Omit element targets and
+This posts one left click directly to the window after the virtual cursor
+arrives. It never falls back to physical input. Omit element targets and
 `physical: true`. Hidden apps, minimized windows and attached sheets are
 unsupported. The helper checks that the user's foreground app and key window
 stay the same. For a background app, choose its current key window
@@ -78,7 +78,9 @@ after clicking. Movement posts native mouse-move events, suppresses the virtual
 cursor halo and stops before clicking if the target app loses focus.
 
 The helper shows a click-through blue cursor halo so users can see Computer Use
-activity. The halo itself does not move the hardware pointer; an opted-in
+activity. The virtual cursor moves to the target before clicks and targeted
+scrolls. Travel takes 150–250 ms depending on distance, with no delay when
+the cursor is already in place. The halo itself does not move the hardware pointer; an opted-in
 physical click does. The halo lives for the helper process session. Consumers
 own the inactivity timeout and end the session by terminating the helper.
 Screenshots temporarily hide an existing halo during capture and restore it
@@ -132,9 +134,12 @@ windows and unverified sheet attachments do not satisfy the focus check.
 `screenshot` accepts `scope: "window" | "screen"`. Window capture is the
 default and accepts the standard optional app selector (`app`, `pid`, or the
 frontmost application when omitted). Screen capture defaults to the main
-display and accepts an optional positive `displayId`. Both modes return PNG
-base64 plus pixel dimensions, scale factor, logical bounds, and target
-metadata.
+display and accepts an optional positive `displayId`. Both modes return base64 image
+data, pixel dimensions, scale factor, logical bounds, and target metadata.
+For `screenshot` and `get_app_state`, use `imageFormat: "jpeg"` for smaller
+previews or keep the lossless PNG default. Set `maxImageWidth` (320–16384
+pixels) to downscale proportionally. Use the returned scale factor to map
+pixels back to logical points.
 
 `get_app_state` returns a coherent observation containing compact Accessibility
 text and, by default, a target-window screenshot. A missing Screen Recording
@@ -173,6 +178,11 @@ Web-document `AXLoaded` and `AXLoadingProgress` participate in readiness, not
 just `AXElementBusy`. Text conditions require a sustained match but do not
 require unrelated text (such as countdowns) to stop changing. The wait budget
 is checked during sampling; an individual macOS AX call can still overrun it.
+
+To read a single control immediately, pass `rootElementIndex`, `maxDepth: 0`,
+`includeScreenshot: false` and `disableDiff: true` without `waitForText`.
+Check the returned value before continuing. The next full observation
+still waits for the window to settle.
 
 Compact text preserves short standalone facts (including prices and stock
 status). It omits empty noninteractive groups and text exactly repeated by a

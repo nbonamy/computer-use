@@ -80,11 +80,13 @@ final class WindowTargetedInputTests: XCTestCase {
     XCTAssertTrue(fixture.events.isEmpty)
   }
 
-  func testRequestPostsOnlyToPinnedWindowWithoutWaitingForAnimationOrMovingPointer() throws {
+  func testRequestWaitsForCursorBeforePostingOnlyToPinnedWindowWithoutMovingPointer() throws {
     let fixture = Fixture()
-    let start = ProcessInfo.processInfo.systemUptime
+    fixture.travelTime = 0.15
+    var arrival = ContinuousClock.now
+    fixture.onFeedback = { arrival = .now + .seconds($0.travelTime) }
+    fixture.afterPost = { _ in XCTAssertGreaterThanOrEqual(ContinuousClock.now, arrival) }
     let response = fixture.click()
-    XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 0.5)
     XCTAssertTrue(response.ok, response.error?.message ?? "")
     let result = try XCTUnwrap(response.result?.objectValue)
     XCTAssertEqual(result["method"], .string("window_targeted"))
@@ -185,6 +187,7 @@ private final class Fixture: ComputerUseCursorPresenting {
   var size = CGSize(width: 200, height: 300)
   var events: [CGEvent] = []
   var points: [CGPoint] = []
+  var travelTime: TimeInterval = 0
   var onFeedback: (Fixture) -> Void = { _ in }
   var afterPost: (Fixture) -> Void = { _ in }
 
@@ -242,6 +245,6 @@ private final class Fixture: ComputerUseCursorPresenting {
   func showClick(at point: CGPoint) -> TimeInterval {
     points.append(point)
     onFeedback(self)
-    return 1
+    return travelTime
   }
 }

@@ -76,6 +76,29 @@ final class PilotProtocolTests: XCTestCase {
   }
 
   @MainActor
+  func testCaptureEncodingPreservesCoordinateMappingAndDefaultsToPNG() throws {
+    let context = try XCTUnwrap(CGContext(data: nil, width: 640, height: 320, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    let image = try XCTUnwrap(context.makeImage())
+    for (arguments, mime, prefix): ([String: JSONValue], String, [UInt8]) in [
+      ([:], "image/png", [137,80,78,71]), (["imageFormat": .string("jpeg")], "image/jpeg", [255,216])] {
+      let options = try CaptureOptions(arguments)
+      let value = try XCTUnwrap(options.encode(image, logicalWidth: 320).objectValue)
+      XCTAssertEqual(value["mimeType"], .string(mime))
+      XCTAssertEqual(value["scaleFactor"], .number(2))
+      let bytes = try XCTUnwrap(Data(base64Encoded: value["dataBase64"]?.stringValue ?? ""))
+      XCTAssertTrue(bytes.starts(with: prefix))
+    }
+    let preview = try CaptureOptions(["maxImageWidth": .number(1280)])
+    XCTAssertEqual(preview.size(width: 3360, height: 2100), CGSize(width: 1280, height: 800))
+    XCTAssertEqual(preview.size(width: 640, height: 320), CGSize(width: 640, height: 320))
+    for command in ["screenshot", "get_app_state"] {
+      XCTAssertThrowsError(try PilotArguments.validate(command: command, arguments: ["imageFormat": .string("gif"), "window_id": .number(1)]))
+      XCTAssertThrowsError(try PilotArguments.validate(command: command, arguments: ["maxImageWidth": .number(-1), "window_id": .number(1)]))
+    }
+  }
+
+  @MainActor
   func testScreenshotUsesTheExplicitWindow() {
     let capturer = FakeScreenCapturer()
     let pid = try! XCTUnwrap(NSWorkspace.shared.frontmostApplication).processIdentifier
@@ -164,10 +187,13 @@ final class PilotProtocolTests: XCTestCase {
     XCTAssertEqual(capturer.requestCount, 1)
   }
 
-  func testCursorAnimationDurationScalesAndStaysWithinHumanMovementBounds() {
-    XCTAssertEqual(computerUseCursorAnimationDuration(for: 10), 0.16)
-    XCTAssertEqual(computerUseCursorAnimationDuration(for: 700), 0.5)
-    XCTAssertEqual(computerUseCursorAnimationDuration(for: 2_000), 0.55)
+  func testCursorTravelIsImmediateAtRestAndScalesFrom150To250Milliseconds() {
+    XCTAssertEqual(computerUseCursorAnimationDuration(for: 0), 0)
+    XCTAssertEqual(computerUseCursorAnimationDuration(for: 0.4), 0)
+    XCTAssertEqual(computerUseCursorAnimationDuration(for: 10), 0.15)
+    XCTAssertEqual(computerUseCursorAnimationDuration(for: 800), 0.20)
+    XCTAssertEqual(computerUseCursorAnimationDuration(for: 2_000), 0.25)
+    XCTAssertEqual(computerUseCursorAnimationDuration(for: 6_000), 0.25)
   }
 
   @MainActor
@@ -408,13 +434,13 @@ private final class FakeScreenCapturer: ScreenCapturing {
     return requestResult
   }
 
-  func captureScreen(displayID: CGDirectDisplayID?) throws -> JSONValue {
+  func captureScreen(displayID: CGDirectDisplayID?, options: CaptureOptions) throws -> JSONValue {
     onCapture()
     screenDisplayIdentifiers.append(displayID)
     return .object(["scope": .string("screen"), "success": .bool(true)])
   }
 
-  func captureWindow(application: NSRunningApplication, target: WindowCaptureTarget) throws -> JSONValue {
+  func captureWindow(application: NSRunningApplication, target: WindowCaptureTarget, options: CaptureOptions) throws -> JSONValue {
     onCapture()
     windowProcessIdentifiers.append(application.processIdentifier)
     return .object(["scope": .string("window"), "success": .bool(true)])
