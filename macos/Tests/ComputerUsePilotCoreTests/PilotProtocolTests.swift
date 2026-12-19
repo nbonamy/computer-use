@@ -5,6 +5,79 @@ import XCTest
 
 final class PilotProtocolTests: XCTestCase {
   @MainActor
+  func testAppLabelDoesNotExposeProcessIdentity() {
+    XCTAssertEqual(AccessibilityPilot.appLabel(path: "/Applications/Example.app", bundleID: "com.example", name: "Example"),
+      "App=/Applications/Example.app (bundleID com.example)")
+    XCTAssertEqual(AccessibilityPilot.appLabel(path: nil, bundleID: nil, name: "Example"), "App=Example (bundleID unknown)")
+    XCTAssertEqual(AccessibilityPilot.appLabel(path: nil, bundleID: nil, name: nil), "App=unknown (bundleID unknown)")
+  }
+
+  func testGuardedShortcutRequiresPIDAndApplicationScope() {
+    let valid: [String: JSONValue] = ["pid": .number(101), "window_id": .number(1),
+      "key": .string("Super+n"), "require_key_window": .bool(true)]
+    XCTAssertNoThrow(try PilotArguments.validate(command: "press_key", arguments: valid))
+    for change: [String: JSONValue] in [["pid": .null], ["pid": .number(0)],
+        ["accessibilityScope": .string("menu_bar")], ["require_key_window": .string("true")]] {
+      XCTAssertThrowsError(try PilotArguments.validate(command: "press_key", arguments: valid.merging(change) { _, new in new }))
+    }
+  }
+
+  @MainActor
+  func testAdvertisedSecondaryActionsPreserveNonfatalAXStatusWithoutRetry() throws {
+    let pilot = AccessibilityPilot(initialCursorPresenter: {})
+    for action in ["AXOpen", "AXConfirm"] {
+      for status in [AXError.cannotComplete, .attributeUnsupported] {
+        var dispatched: [String] = []
+        let result = try pilot.performAdvertisedAction(String(action.dropFirst(2)).lowercased(), supported: [action]) {
+          dispatched.append($0)
+          return status
+        }
+        XCTAssertEqual(dispatched, [action])
+        XCTAssertEqual(result["action"], .string(action))
+        XCTAssertEqual(result["success"], .bool(true))
+        XCTAssertEqual(result["verified"], .bool(false))
+        XCTAssertEqual(result["axError"], .number(Double(status.rawValue)))
+      }
+    }
+  }
+
+  @MainActor
+  func testSecondaryActionRejectsUnadvertisedOrUnsupportedCommands() throws {
+    let pilot = AccessibilityPilot(initialCursorPresenter: {})
+    XCTAssertThrowsError(try pilot.performAdvertisedAction("open", supported: ["AXConfirm"]) { _ in
+      XCTFail("Unadvertised actions must never dispatch")
+      return .cannotComplete
+    }) {
+      XCTAssertEqual(($0 as? PilotRuntimeError)?.code, "action_unavailable")
+    }
+    var calls = 0
+    XCTAssertThrowsError(try pilot.performAdvertisedAction("confirm", supported: ["AXConfirm"]) { _ in
+      calls += 1
+      return .actionUnsupported
+    }) {
+      XCTAssertEqual(($0 as? PilotRuntimeError)?.code, "action_unavailable")
+    }
+    XCTAssertEqual(calls, 1)
+  }
+
+  @MainActor
+  func testFindAppsIncludesSystemCryptexAppsOnce() throws {
+    let directory = URL(fileURLWithPath: "/System/Cryptexes/App/System/Applications")
+    let apps = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    guard let app = apps?.first(where: { $0.pathExtension == "app" }),
+          let id = Bundle(url: app)?.bundleIdentifier else { throw XCTSkip("No system Cryptex app installed") }
+    let pilot = AccessibilityPilot(initialCursorPresenter: {}, accessibilityTrusted: { false })
+    for key in ["query", "bundleIdentifier"] {
+      let response = pilot.handle(PilotRequest(id: key, command: "find_apps", arguments: [key: .string(id)]))
+      guard case .array(let matches) = response.result?.objectValue?["apps"] else {
+        return XCTFail("Missing installed apps")
+      }
+      let paths = matches.compactMap { $0.objectValue?["path"]?.stringValue }
+      XCTAssertEqual(paths.filter { URL(fileURLWithPath: $0).resolvingSymlinksInPath() == app.resolvingSymlinksInPath() }.count, 1, key)
+    }
+  }
+
+  @MainActor
   func testInvalidWindowTargetedClicksFailBeforeAnyCursorOrInputEffect() {
     var effects = 0
     let pilot = AccessibilityPilot(initialCursorPresenter: { effects += 1 })
@@ -114,6 +187,55 @@ final class PilotProtocolTests: XCTestCase {
     XCTAssertEqual(response.result?.objectValue?["scope"]?.stringValue, "window")
     XCTAssertEqual(capturer.windowProcessIdentifiers, [pid])
     XCTAssertTrue(capturer.screenDisplayIdentifiers.isEmpty)
+  }
+
+  @MainActor
+  func testTransientLookupRecoversOnlyTheOriginalAppAndStillRequiresTheWindow() throws {
+    let app = try XCTUnwrap(NSWorkspace.shared.frontmostApplication)
+    let pid = app.processIdentifier
+    let capture = FakeScreenCapturer()
+    var reads = 0
+    let pilot = AccessibilityPilot(initialCursorPresenter: {}, screenCapturer: capture,
+      targetAccessibilitySupport: TargetAccessibilitySupport(setManualAccessibility: { _, _ in .notImplemented },
+        isChromiumBrowser: { _ in false }), windowTargets: fakeWindowTargets(pid: pid),
+      lookupApplication: { requested in
+        XCTAssertEqual(requested, pid)
+        reads += 1
+        return reads % 3 == 2 ? nil : app
+      })
+    func read(_ window: Double) -> PilotResponse {
+      pilot.handle(PilotRequest(id: nil, command: "screenshot",
+        arguments: ["pid": .number(Double(pid)), "window_id": .number(window)]))
+    }
+    XCTAssertTrue(read(1).ok)
+    XCTAssertEqual(read(99).error?.code, "window_not_found")
+    XCTAssertEqual(reads, 6)
+    XCTAssertEqual(capture.windowProcessIdentifiers, [pid])
+  }
+
+  @MainActor
+  func testLostOrChangedProcessStopsAfterOneReadOnlyRecheck() throws {
+    let app = try XCTUnwrap(NSWorkspace.shared.frontmostApplication)
+    let pid = app.processIdentifier
+    let other = NSWorkspace.shared.runningApplications.first { $0.processIdentifier != pid }
+    for replacement in [nil, other] {
+      let capture = FakeScreenCapturer()
+      var reads = 0
+      let pilot = AccessibilityPilot(initialCursorPresenter: {}, screenCapturer: capture,
+        targetAccessibilitySupport: TargetAccessibilitySupport(setManualAccessibility: { _, _ in .notImplemented },
+          isChromiumBrowser: { _ in false }), windowTargets: fakeWindowTargets(pid: pid),
+        lookupApplication: { requested in
+          XCTAssertEqual(requested, pid)
+          reads += 1
+          return reads == 1 ? app : reads == 2 ? nil : replacement
+        })
+      let response = pilot.handle(PilotRequest(id: nil, command: "screenshot",
+        arguments: ["pid": .number(Double(pid)), "window_id": .number(1), "app": .string("Ignored")]))
+      XCTAssertEqual(response.error?.code, "app_not_found")
+      XCTAssertFalse(response.error?.message.lowercased().contains("pid") ?? true)
+      XCTAssertEqual(reads, 3)
+      XCTAssertTrue(capture.windowProcessIdentifiers.isEmpty)
+    }
   }
 
   @MainActor

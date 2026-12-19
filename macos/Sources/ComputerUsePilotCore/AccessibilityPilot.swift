@@ -37,6 +37,8 @@ public final class AccessibilityPilot {
   private let targetAccessibilitySupport: TargetAccessibilitySupport
   private let stateHistory = AccessibilityStateHistory()
   private let windowTargets: WindowTargeting
+  private let lookupApplication: (pid_t) -> NSRunningApplication?
+  private var observedApps: [pid_t: NSRunningApplication] = [:]
   private let accessibilityTrusted: () -> Bool
   private let windowInput: WindowTargetedInput
   private let physicalInput: TargetBoundMouseInput?
@@ -52,6 +54,7 @@ public final class AccessibilityPilot {
     self.initialCursorPresenter = { cursorOverlay.showAtMainScreenCenter() }
     self.screenCapturer = MacScreenCapturer()
     self.windowTargets = WindowTargeting()
+    self.lookupApplication = NSRunningApplication.init(processIdentifier:)
     self.accessibilityTrusted = AXIsProcessTrusted
     self.windowInput = WindowTargetedInput()
     self.physicalInput = nil
@@ -64,6 +67,7 @@ public final class AccessibilityPilot {
     screenCapturer: ScreenCapturing = MacScreenCapturer(),
     targetAccessibilitySupport: TargetAccessibilitySupport = TargetAccessibilitySupport(),
     windowTargets: WindowTargeting = WindowTargeting(),
+    lookupApplication: @escaping (pid_t) -> NSRunningApplication? = NSRunningApplication.init(processIdentifier:),
     accessibilityTrusted: @escaping () -> Bool = AXIsProcessTrusted,
     windowInput: WindowTargetedInput = WindowTargetedInput(),
     physicalInput: TargetBoundMouseInput? = nil
@@ -72,6 +76,7 @@ public final class AccessibilityPilot {
     self.initialCursorPresenter = initialCursorPresenter
     self.screenCapturer = screenCapturer
     self.windowTargets = windowTargets
+    self.lookupApplication = lookupApplication
     self.accessibilityTrusted = accessibilityTrusted
     self.windowInput = windowInput
     self.physicalInput = physicalInput
@@ -316,7 +321,8 @@ public final class AccessibilityPilot {
     let apps = NSWorkspace.shared.runningApplications
       .filter { $0.activationPolicy == .regular || $0.activationPolicy == .accessory }
       .map { app in
-        JSONValue.object([
+        remember(app)
+        return JSONValue.object([
           "active": .bool(app.isActive),
           "bundleIdentifier": .from(app.bundleIdentifier),
           "localizedName": .from(app.localizedName),
@@ -531,22 +537,33 @@ public final class AccessibilityPilot {
     }
     let depthKey = maxDepth.map { String($0) } ?? "unbounded"
     let nodeKey = maxNodes.map { String($0) } ?? "unbounded"
+    let shortcutScope: MenuShortcut.Scope = includeMacChrome || scopedRoot.requestedIndex != nil
+      ? .off : arguments["shortcutScope"]?.stringValue.flatMap(MenuShortcut.Scope.init(rawValue:)) ?? .direct
     let historyKeyParts: [String] = [
       String(app.processIdentifier),
       arguments["accessibilityScope"]?.stringValue ?? "application",
       String(stableElementIndex(for: appRoot)),
       scopedRoot.requestedIndex.map(String.init) ?? "root",
       depthKey,
-      nodeKey
+      nodeKey,
+      shortcutScope.rawValue
     ]
     let historyKey = historyKeyParts.joined(separator: ":")
+    let menuStart = CFAbsoluteTimeGetCurrent()
+    var shortcuts: [MenuShortcut]?
+    if shortcutScope != .off,
+      let bar = windowTargets.elementAttribute(AXUIElementCreateApplication(app.processIdentifier), kAXMenuBarAttribute) {
+      shortcuts = MenuShortcut.scan(bar, scope: shortcutScope, appName: app.localizedName)
+    }
+    let menuMS = (CFAbsoluteTimeGetCurrent() - menuStart) * 1000
     let stateRender = stateHistory.render(
       key: historyKey,
       header: header,
       rows: stateRows,
       footer: footer,
       disableDiff: arguments["disableDiff"]?.boolValue == true,
-      maxTextCharacters: maxTextCharacters
+      maxTextCharacters: maxTextCharacters,
+      shortcuts: shortcuts
     )
     var text = truncatedText(stateRender.text, maxCharacters: maxTextCharacters)
     let diffWasTruncated = text.truncated && stateRender.kind == "diff"
@@ -554,6 +571,8 @@ public final class AccessibilityPilot {
       text = truncatedText(stateRender.fullText, maxCharacters: maxTextCharacters)
     }
     let metrics: [String: JSONValue] = [
+      "shortcutReadMs": .number(menuMS),
+      "shortcutCount": shortcuts.map { .number(Double($0.count)) } ?? .null,
       "exposedElementCount": .number(Double(elements.count)),
       "lineCount": .number(Double(stateRender.fullText.split(separator: "\n", omittingEmptySubsequences: false).count)),
       "textCharacters": .number(Double(text.value.count)),
@@ -883,12 +902,21 @@ public final class AccessibilityPilot {
     guard let key = arguments["key"]?.stringValue, !key.trimmingCharacters(in: .whitespaces).isEmpty else {
       throw PilotRuntimeError(code: "invalid_request", message: "press_key requires key.")
     }
-    let app = try prepareKeyboardTarget(arguments: arguments)
     let chord = try KeyboardChord.parse(key)
-    guard keyboardTargetIsRunning(app.processIdentifier) else {
-      throw PilotRuntimeError(code: "action_unavailable", message: "The requested app is no longer running.")
+    if arguments["require_key_window"]?.boolValue == true {
+      let pid = try runningApplication(arguments: arguments).processIdentifier
+      let events = try chord.events()
+      try windowTargets.withKeyWindow(app: preparedRootElement(processIdentifier: pid),
+        pid: pid, requested: requiredWindowID(arguments)) {
+        for event in events { event.postToPid(pid) }
+      }
+    } else {
+      let app = try prepareKeyboardTarget(arguments: arguments)
+      guard keyboardTargetIsRunning(app.processIdentifier) else {
+        throw PilotRuntimeError(code: "action_unavailable", message: "The requested app is no longer running.")
+      }
+      try postKeyboardChord(chord, targetPID: app.processIdentifier, arguments: arguments)
     }
-    try postKeyboardChord(chord, targetPID: app.processIdentifier, arguments: arguments)
     return .object(["key": .string(key), "success": .bool(true)])
   }
 
@@ -918,19 +946,49 @@ public final class AccessibilityPilot {
       throw PilotRuntimeError(code: "invalid_request", message: "perform_secondary_action requires action.")
     }
     let element = try elementByRequiredIndexOrPath(arguments: arguments)
-    let supported = actionNames(element)
+    var target: JSONValue?
+    var result = try performAdvertisedAction(requested, supported: actionNames(element), prepareOpen: {
+      // The opened cell can disappear before the action returns.
+      target = describeElement(element, path: "target")
+      guard arguments["accessibilityScope"]?.stringValue != "menu_bar",
+        let windowID = arguments["window_id"]?.intValue else { return nil }
+      return OpenTransition(element: element, pid: element.pid, windowID: windowID, windows: windowTargets)
+    }) { name in
+      // A folder may open even if the element disappears during dispatch.
+      // Allow the follow-up read to settle in that case too.
+      if name == "AXOpen" { pendingSettleAtByPID[element.pid] = Date() }
+      return AXUIElementPerformAction(element, name as CFString)
+    }
+    result["target"] = target ?? describeElement(element, path: "target")
+    return .object(result)
+  }
+
+  func performAdvertisedAction(_ requested: String, supported: [String],
+                               prepareOpen: () -> OpenTransition? = { nil },
+                               dispatch: (String) -> AXError) throws -> [String: JSONValue] {
     guard let action = supported.first(where: { $0 == requested || actionLabel($0) == requested.lowercased() }) else {
       throw PilotRuntimeError(
         code: "action_unavailable",
         message: "The element does not advertise accessibility action \(requested)."
       )
     }
-    try performAction(element, action: action)
-    return .object([
-      "action": .string(action),
-      "success": .bool(true),
-      "target": describeElement(element, path: "target")
-    ])
+    let transition = action == "AXOpen" ? prepareOpen() : nil
+    let error = dispatch(action)
+    // An advertised action can take effect even if its element disappears
+    // during dispatch. Let the caller read the resulting UI without replay.
+    guard error == .success || error == .cannotComplete || error == .attributeUnsupported else {
+      if action == "AXOpen" {
+        throw PilotRuntimeError(code: "input_delivery_uncertain",
+          message: "AXOpen returned \(error.rawValue). The item may have opened. Inspect the window before retrying.")
+      }
+      throw PilotRuntimeError(code: "action_unavailable", message: "Unable to perform \(action): \(error).")
+    }
+    var result: [String: JSONValue] = ["action": .string(action), "success": .bool(true)]
+    if error != .success { result["axError"] = .number(Double(error.rawValue)) }
+    if action == "AXOpen" || error != .success {
+      result["verified"] = .bool(transition?.verified() == true)
+    }
+    return result
   }
 
   private func paste(arguments: [String: JSONValue]) throws -> JSONValue {
@@ -1122,14 +1180,35 @@ public final class AccessibilityPilot {
     return (element, rootElementIndex, "element[\(rootElementIndex)]", rootElementIndex)
   }
 
+  // Keep the original application instance as identity evidence, never as
+  // a substitute for a live lookup. A PID may be reused after termination.
+  private func remember(_ app: NSRunningApplication) {
+    let pid = app.processIdentifier
+    if pid > 0, observedApps[pid] == nil, !app.isTerminated { observedApps[pid] = app }
+  }
+
+  private func liveApplication(_ pid: pid_t, recheckMiss: Bool) -> NSRunningApplication? {
+    let original = observedApps[pid]
+    var candidate = lookupApplication(pid)
+    if candidate == nil, recheckMiss, let original, !original.isTerminated {
+      // Give AppKit one turn to refresh. Never retry the command or its input.
+      RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+      candidate = lookupApplication(pid)
+    }
+    guard let candidate, candidate.processIdentifier == pid, !candidate.isTerminated else { return nil }
+    if let original {
+      guard !original.isTerminated, original.isEqual(candidate) else { return nil }
+    } else {
+      remember(candidate)
+    }
+    return candidate
+  }
+
   private func runningApplication(arguments: [String: JSONValue], allowLaunch: Bool = true) throws -> NSRunningApplication {
     let unavailable = PilotRuntimeError(code: "app_not_found", message: "Select a running application.")
     if let pid = try processIdentifierArgument(arguments) {
-      guard let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else {
-        throw PilotRuntimeError(
-          code: "app_not_found",
-          message: "No running application has pid \(pid). Refresh app state and use its current pid."
-        )
+      guard let app = liveApplication(pid, recheckMiss: true) else {
+        throw PilotRuntimeError(code: "app_not_found", message: "The selected application is unavailable. Refresh app state.")
       }
       return app
     }
@@ -1277,7 +1356,8 @@ public final class AccessibilityPilot {
   }
 
   private func runningApplicationDescription(_ app: NSRunningApplication) -> JSONValue {
-    .object([
+    remember(app)
+    return .object([
       "active": .bool(app.isActive),
       "bundleIdentifier": .from(app.bundleIdentifier),
       "localizedName": .from(app.localizedName),
@@ -1328,6 +1408,9 @@ public final class AccessibilityPilot {
     [
       URL(fileURLWithPath: "/Applications"),
       URL(fileURLWithPath: "/System/Applications"),
+      // The visible app may only have a hidden alias in /Applications.
+      // Use the same physical path as Launch Services for deduplication.
+      URL(fileURLWithPath: "/System/Cryptexes/App/System/Applications").resolvingSymlinksInPath(),
       URL(fileURLWithPath: "/System/Applications/Utilities"),
       URL(fileURLWithPath: ("~/Applications" as NSString).expandingTildeInPath)
     ]
@@ -1649,11 +1732,15 @@ public final class AccessibilityPilot {
     return .object(node)
   }
 
+  static func appLabel(path: String?, bundleID: String?, name: String?) -> String {
+    "App=\(path ?? bundleID ?? name ?? "unknown") (bundleID \(bundleID ?? "unknown"))"
+  }
+
   private func appStateHeader(app: NSRunningApplication, root: AXUIElement) -> [String] {
     var lines = [
       "Computer Use Accessibility list",
       "Use the leading stable number as element_index for actions.",
-      "App=\(app.bundleURL?.path ?? app.bundleIdentifier ?? app.localizedName ?? String(app.processIdentifier)) (bundleID \(app.bundleIdentifier ?? "unknown"), pid \(app.processIdentifier))"
+      Self.appLabel(path: app.bundleURL?.path, bundleID: app.bundleIdentifier, name: app.localizedName)
     ]
     if let window = windowDescription(for: root).objectValue {
       lines.append("Window: \(elementLine(window))")
@@ -1745,6 +1832,12 @@ public final class AccessibilityPilot {
     insideWebContent: Bool = false
   ) -> Bool {
     let role = humanRole(element["role"]?.stringValue)
+    // A row can summarize its children’s labels without owning their Open action.
+    // Keep the actual target index even when its label repeats the row title.
+    if (parentRole == "row" && role == "cell") || (parentRole == "cell" && roleIsReadableText(role)),
+       case .array(let actions) = element["actions"], actions.contains(.string("AXOpen")) {
+      return true
+    }
     // Short static text includes prices, stock status, and sizes. Never drop it
     // merely because it could have been a label for a subsequent control.
     // An empty editable field is still a target, even without a label.
@@ -2645,8 +2738,7 @@ public final class AccessibilityPilot {
   }
 
   private func keyboardTargetIsRunning(_ targetPID: pid_t) -> Bool {
-    guard let app = NSRunningApplication(processIdentifier: targetPID) else { return false }
-    return !app.isTerminated
+    liveApplication(targetPID, recheckMiss: false) != nil
   }
 
   private func postUnicodeCharacter(source: CGEventSource?, _ character: Character, targetPID: pid_t) {

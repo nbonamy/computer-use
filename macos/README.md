@@ -98,7 +98,22 @@ access to resolve the exact selected window; full-screen capture does not.
 `windows`: entries with `window_id`, `title`, `frame`, `is_key`, and
 `is_minimized`. IDs are positive integers local to this helper session, distinct
 from element indexes and native screenshot window IDs. Listing does not change
-the selected window. `list_apps` is unchanged.
+the selected window. Window descriptions include `is_desktop: true` when
+Accessibility identifies the desktop, whose ID can change as windows open.
+`list_windows` reports `has_sheet` for directly attached sheets. If child
+information is incomplete and no sheet was identified, the field is omitted.
+Require explicit `false` before assuming the window is free of sheets.
+
+Process IDs stay in structured app metadata. If a previously observed app
+temporarily disappears from a process lookup, the helper rechecks once
+and requires the same running instance. It never repeats an action or
+substitutes another app with the same name.
+
+For shortcuts that must stay on the current key window, pass
+`require_key_window: true` to `press_key` with `pid` and `window_id`.
+The helper rechecks the window and sheet state immediately before posting.
+It won't request focus, unminimize the window, or redirect keys to a sheet.
+Observe the result before continuing because posting does not confirm receipt.
 
 `get_app_state`, window `screenshot`, `focus_app`, and all actions require
 an explicit positive integer `window_id` from `list_windows`. Missing or malformed
@@ -107,8 +122,8 @@ current-window or remembered-window fallback. After creating a new window, call
 `list_windows` and explicitly select its ID.
 A closed or foreign window returns `window_not_found`; it never falls back.
 
-Application observations now traverse only the selected window, return its
-`window_id`, and use that same window for the header, metadata, and screenshot.
+The control hierarchy, `window_id`, header, metadata, and screenshot refer to
+the selected window. Menu shortcuts are app-wide.
 Subtrees must belong to it. Diff baselines are separate per window. Capture
 matches the window's title and bounds in ScreenCaptureKit; an ambiguous or missing
 match returns a screenshot error rather than capturing a different window.
@@ -162,6 +177,36 @@ a new baseline. Pass `includeContextSnapshot: true` when a consumer needs the
 current full text for transient model-context compaction; do not expose or
 persist that duplicate field unnecessarily.
 
+### Menu shortcuts
+
+Application-window inspections include a compact `Shortcuts:` section for
+enabled commands advertised by the app's menu bar. Each read checks the
+current menu state without opening menus. Full states group commands by menu.
+Diffs show only added (`+`) and removed (`-`) bindings. A renamed or remapped
+command appears as a removal and an addition.
+
+Pass `shortcutScope` to `get_app_state` to choose the coverage:
+
+- `direct` (default) reads the commands in each top-level menu.
+- `all` also traverses submenus, which may include personal bookmarks.
+- `off` skips shortcut discovery.
+
+Each mode has its own diff history. Subtree and menu-bar inspections skip
+discovery. If the section would exceed `maxTextCharacters`, the hierarchy
+takes priority. A shortcut describes the app's current menu context, which
+may differ from the inspected window. Apps can update menus on opening or
+handle additional keys without advertising them.
+
+The helper omits common English Edit commands (including Paste and Match
+Style), File → Print and Window → Minimize only when the menu, title and
+shortcut agree. Hide, Hide Others and Quit also require the application
+menu title to match the running app's name. Remapped commands and
+unrecognized labels remain visible. With
+`includeDebug: true`, `stateMetrics` includes `shortcutReadMs` and
+`shortcutCount` (null when unavailable or skipped).
+
+### Element identifiers
+
 The leading number on each hierarchy line is a session-stable
 `element_index`, not a traversal ordinal. Indexed actions resolve through the
 latest in-process element registry and fail with `stale_element` when an element
@@ -185,8 +230,18 @@ Check the returned value before continuing. The next full observation
 still waits for the window to settle.
 
 Compact text preserves short standalone facts (including prices and stock
-status). It omits empty noninteractive groups and text exactly repeated by a
-rendered ancestor, rather than guessing that short text is a control label.
+status). It omits empty noninteractive groups and repeated labels. When a
+list cell or its name advertises `actions=open`, use that line's
+`element_index` with `perform_secondary_action` and `action: "open"`.
+The parent row may have the same label without supporting the action.
+For an open action, `verified: true` requires two matching reads in the
+original process and window. The document must change to the target's
+local file URL. If either URL is unavailable, inspect the resulting window.
+For advertised secondary actions, macOS can return `-25204` or `-25205`
+even when the UI changes. The helper reports a completed dispatch with
+the raw code in `axError`. When `verified` is false, read the resulting UI
+before deciding what to do next. Other errors still interrupt the action.
+Never replay input automatically.
 
 Pass the app selector and selected `window_id` to `type_text`, `press_key`, and
 `paste`. Keyboard events are posted directly to that process after verifying

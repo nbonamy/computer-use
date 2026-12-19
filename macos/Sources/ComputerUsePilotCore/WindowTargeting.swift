@@ -70,7 +70,7 @@ final class WindowTargeting {
     return value
   }
 
-  private func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+  func elementAttribute(_ element: AXUIElement, _ name: String) -> AXUIElement? {
     guard let value = attribute(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
     return (value as! AXUIElement)
   }
@@ -86,11 +86,7 @@ final class WindowTargeting {
   func clickWindow(app: AXUIElement, pid: pid_t, requested: Int) throws -> (AXUIElement, CGRect) {
     let window = try resolve(app: app, pid: pid, requested: requested).element
     guard attribute(window, kAXMinimizedAttribute) as? Bool == false,
-      let children = attribute(window, kAXChildrenAttribute) as? [AXUIElement],
-      children.allSatisfy({ child in
-        guard let role = attribute(child, kAXRoleAttribute) as? String else { return false }
-        return role != kAXSheetRole
-      }),
+      hasAttachedSheet(window) == false,
       let frame = bounds(window), frame.origin.x.isFinite, frame.origin.y.isFinite,
       frame.size.width.isFinite, frame.size.height.isFinite, frame.size.width > 0, frame.size.height > 0 else {
       throw PilotRuntimeError(code: "window_mismatch", message: "A visible window with known bounds and no attached sheet is required.")
@@ -102,6 +98,38 @@ final class WindowTargeting {
     elementAttribute(app, kAXFocusedWindowAttribute)
   }
 
+  private func isDesktop(_ window: AXUIElement) -> Bool {
+    let subrole = attribute(window, kAXSubroleAttribute) as? String
+    return subrole == "AXDesktop" || subrole == "Desktop"
+  }
+
+  /// Startup shortcuts must not select a different window or route to a new sheet.
+  func withKeyWindow(app: AXUIElement, pid: pid_t, requested: Int, send: () -> Void) throws {
+    let window = try resolve(app: app, pid: pid, requested: requested).element
+    guard attribute(window, kAXRoleAttribute) as? String == kAXWindowRole,
+      attribute(window, kAXMinimizedAttribute) as? Bool == false,
+      hasAttachedSheet(window) == false,
+      let key = focusedWindow(of: app), CFEqual(key, window) else {
+      throw PilotRuntimeError(code: "window_focus_failed",
+        message: "The selected window must already be key with no attached sheet. No shortcut was sent.")
+    }
+    send()
+  }
+
+  /// Only report absence when every direct child could be identified.
+  private func hasAttachedSheet(_ window: AXUIElement) -> Bool? {
+    guard let children = attribute(window, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+    var complete = true
+    for child in children {
+      guard let role = attribute(child, kAXRoleAttribute) as? String, !role.isEmpty else {
+        complete = false
+        continue
+      }
+      if role == kAXSheetRole { return true }
+    }
+    return complete ? false : nil
+  }
+
   func list(app: AXUIElement, pid: pid_t) -> [JSONValue] {
     let focused = focusedWindow(of: app)
     return windows(app).map { window in
@@ -109,6 +137,7 @@ final class WindowTargeting {
       var result = description(window, id: id).objectValue ?? [:]
       result["is_key"] = .bool(focused.map { CFEqual($0, window) } ?? false)
       result["is_minimized"] = .bool((attribute(window, kAXMinimizedAttribute) as? Bool) ?? false)
+      if let hasSheet = hasAttachedSheet(window) { result["has_sheet"] = .bool(hasSheet) }
       return .object(result)
     }
   }
@@ -126,6 +155,7 @@ final class WindowTargeting {
   func description(_ window: AXUIElement, id: Int) -> JSONValue {
     var result: [String: JSONValue] = ["window_id": .number(Double(id)),
       "title": .string(attribute(window, kAXTitleAttribute) as? String ?? ""), "role": .string("AXWindow")]
+    if isDesktop(window) { result["is_desktop"] = .bool(true) }
     if let frame = bounds(window) {
       result["frame"] = .object(["x": .number(frame.minX), "y": .number(frame.minY),
         "width": .number(frame.width), "height": .number(frame.height)])

@@ -8,12 +8,12 @@ enum PilotArguments {
       "ping": [], "status": [], "list_apps": [], "list_windows": [],
       "request_accessibility": ["prompt", "openSettings"], "request_screen_capture": [],
       "find_apps": ["query", "maxResults"], "launch_app": ["activate"], "focus_app": [],
-      "get_app_state": ["imageFormat", "maxImageWidth", "rootElementIndex", "maxDepth", "maxNodes", "maxTextCharacters", "includeElements", "includeTree", "includeDebug", "includeScreenshot", "includeContextSnapshot", "disableDiff", "waitForText", "timeoutMs"],
+      "get_app_state": ["imageFormat", "maxImageWidth", "rootElementIndex", "maxDepth", "maxNodes", "maxTextCharacters", "includeElements", "includeTree", "includeDebug", "includeScreenshot", "includeContextSnapshot", "disableDiff", "waitForText", "timeoutMs", "shortcutScope"],
       "screenshot": ["imageFormat", "maxImageWidth", "scope", "displayId"],
       "click": indexed.union(["x", "y", "click_count", "mouse_button", "physical", "window_targeted"]),
       "dismiss": indexed, "set_value": indexed.union(["value", "text"]),
       "type_text": indexed.union(["text", "replace", "submit"]),
-      "press_key": ["key"], "paste": ["text", "format"],
+      "press_key": ["key", "require_key_window"], "paste": ["text", "format"],
       "scroll": indexed.union(["direction", "pages"]),
       "drag": ["from_x", "from_y", "to_x", "to_y"],
       "perform_secondary_action": indexed.union(["action"]),
@@ -26,9 +26,18 @@ enum PilotArguments {
       throw PilotRuntimeError(code: "invalid_request", message: "Unknown arguments for \(command): \(unknown.joined(separator: ", ")).")
     }
     if command == "get_app_state" || command == "screenshot" { _ = try CaptureOptions(arguments) }
-    for key in ["replace", "submit", "physical", "window_targeted", "includeScreenshot", "disableDiff"] {
+    if let scope = arguments["shortcutScope"], scope.stringValue.flatMap(MenuShortcut.Scope.init(rawValue:)) == nil {
+      throw PilotRuntimeError(code: "invalid_request", message: "shortcutScope must be direct, all, or off.")
+    }
+    for key in ["replace", "submit", "physical", "window_targeted", "require_key_window", "includeScreenshot", "disableDiff"] {
       if let value = arguments[key], value.boolValue == nil {
         throw PilotRuntimeError(code: "invalid_request", message: "\(key) must be a boolean.")
+      }
+    }
+    if arguments["require_key_window"]?.boolValue == true {
+      guard let pid = arguments["pid"]?.intValue.flatMap(pid_t.init(exactly:)), pid > 0,
+        arguments["accessibilityScope"] == nil || arguments["accessibilityScope"]?.stringValue == "application" else {
+        throw PilotRuntimeError(code: "invalid_request", message: "require_key_window needs a pid and application scope.")
       }
     }
     if command == "click", arguments["window_targeted"]?.boolValue == true {

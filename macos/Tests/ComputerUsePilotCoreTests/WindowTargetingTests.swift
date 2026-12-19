@@ -4,6 +4,111 @@ import XCTest
 @testable import ComputerUsePilotCore
 
 final class WindowTargetingTests: XCTestCase {
+  @MainActor
+  func testGuardedShortcutRechecksTheListedWindowWithoutRequestingFocus() throws {
+    let app = AXUIElementCreateApplication(101)
+    let window = AXUIElementCreateApplication(102)
+    let other = AXUIElementCreateApplication(103)
+    let sheet = AXUIElementCreateApplication(104)
+    var key: AXUIElement? = window
+    var children: [AXUIElement]? = []
+    var minimized: Bool? = false
+    var desktop = false
+    var windows = [window]
+    var posted = 0
+    let targeting = WindowTargeting(attributeReader: { element, name in
+      if CFEqual(element, app), name == kAXWindowsAttribute { return windows as CFArray }
+      if CFEqual(element, app), name == kAXFocusedWindowAttribute { return key }
+      if CFEqual(element, sheet), name == kAXRoleAttribute { return kAXSheetRole as CFString }
+      if name == kAXRoleAttribute { return (desktop ? kAXScrollAreaRole : kAXWindowRole) as CFString }
+      if name == kAXSubroleAttribute, desktop { return "AXDesktop" as CFString }
+      if name == kAXChildrenAttribute { return children.map { $0 as CFArray } }
+      if name == kAXMinimizedAttribute { return minimized.map { $0 as CFBoolean } }
+      return nil
+    }, focusRequester: { _ in XCTFail("Must not request focus") }, raiseRequester: { _ in XCTFail("Must not raise") })
+    let id = try XCTUnwrap(targeting.list(app: app, pid: 101).first?.objectValue?["window_id"]?.intValue)
+    func send() throws {
+      try targeting.withKeyWindow(app: app, pid: 101, requested: id) { posted += 1 }
+    }
+    try send()
+    key = other
+    XCTAssertThrowsError(try send())
+    key = window
+    children = [sheet]
+    XCTAssertThrowsError(try send())
+    children = nil
+    XCTAssertThrowsError(try send())
+    children = []
+    minimized = true
+    XCTAssertThrowsError(try send())
+    minimized = nil
+    XCTAssertThrowsError(try send())
+    desktop = true
+    XCTAssertThrowsError(try send())
+    minimized = false
+    XCTAssertThrowsError(try send())
+    desktop = false
+    key = nil
+    XCTAssertThrowsError(try send())
+    key = window
+    windows = [other]
+    XCTAssertThrowsError(try send())
+    XCTAssertEqual(posted, 1)
+  }
+
+  @MainActor
+  func testDesktopRemainsIdentifiableWhenItsWindowIDChanges() {
+    let app = AXUIElementCreateApplication(101)
+    let desktop = AXUIElementCreateApplication(102)
+    let updated = AXUIElementCreateApplication(103)
+    let folder = AXUIElementCreateApplication(104)
+    var windows = [desktop]
+    let targeting = WindowTargeting(attributeReader: { element, name in
+      if CFEqual(element, app), name == kAXWindowsAttribute { return windows as CFArray }
+      if CFEqual(element, app), name == kAXFocusedWindowAttribute { return windows.first }
+      if name == kAXSubroleAttribute {
+        if CFEqual(element, desktop) { return "AXDesktop" as CFString }
+        if CFEqual(element, updated) { return "Desktop" as CFString }
+      }
+      return nil
+    })
+    let before = targeting.list(app: app, pid: 101)[0].objectValue
+    XCTAssertEqual(before?["is_desktop"], .bool(true))
+    windows = [folder, updated]
+    let after = targeting.list(app: app, pid: 101)
+    XCTAssertNotEqual(before?["window_id"], after[1].objectValue?["window_id"])
+    XCTAssertEqual(after[1].objectValue?["is_desktop"], .bool(true))
+    XCTAssertNil(after[0].objectValue?["is_desktop"], "An untitled window alone doesn't identify the desktop")
+    XCTAssertEqual(after[0].objectValue?["is_key"], .bool(true))
+  }
+
+  @MainActor
+  func testListWindowsReportsSheetsOnlyWithSufficientEvidence() {
+    let app = AXUIElementCreateApplication(101)
+    let window = AXUIElementCreateApplication(102)
+    let sheet = AXUIElementCreateApplication(103)
+    let button = AXUIElementCreateApplication(104)
+    let unknown = AXUIElementCreateApplication(105)
+    var children: [AXUIElement]?
+    let targeting = WindowTargeting(attributeReader: { element, name in
+      if CFEqual(element, app), name == kAXWindowsAttribute { return [window] as CFArray }
+      if CFEqual(element, window), name == kAXChildrenAttribute { return children.map { $0 as CFArray } }
+      if CFEqual(element, sheet), name == kAXRoleAttribute { return kAXSheetRole as CFString }
+      if CFEqual(element, button), name == kAXRoleAttribute { return kAXButtonRole as CFString }
+      return nil
+    })
+    func sheetState() -> JSONValue? { targeting.list(app: app, pid: 101)[0].objectValue?["has_sheet"] }
+    XCTAssertNil(sheetState())
+    children = [button, unknown]
+    XCTAssertNil(sheetState())
+    children = [unknown, sheet]
+    XCTAssertEqual(sheetState(), .bool(true))
+    children = [button]
+    XCTAssertEqual(sheetState(), .bool(false))
+    children = []
+    XCTAssertEqual(sheetState(), .bool(false))
+  }
+
   /// Sandboxed Open/Save panels draw their content in a separate system
   /// service; the app only owns an empty placeholder sheet.
   @MainActor

@@ -20,6 +20,7 @@ final class AccessibilityStateHistory {
   private struct Baseline {
     let revision: Int
     let rows: [AccessibilityStateRow]
+    let shortcuts: [MenuShortcut]?
   }
 
   private var baselines: [String: Baseline] = [:]
@@ -31,11 +32,21 @@ final class AccessibilityStateHistory {
     rows: [AccessibilityStateRow],
     footer: [String],
     disableDiff: Bool,
-    maxTextCharacters: Int? = nil
+    maxTextCharacters: Int? = nil,
+    shortcuts: [MenuShortcut]? = nil
   ) -> AccessibilityStateRender {
     let revision = nextRevision
     nextRevision += 1
-    let fullText = (header + rows.map(\.line) + footer).joined(separator: "\n")
+    var fullText = (header + rows.map(\.line) + footer).joined(separator: "\n")
+    var included = shortcuts
+    if let shortcuts, !shortcuts.isEmpty {
+      let section = "\nShortcuts:\n" + MenuShortcut.lines(shortcuts).joined(separator: "\n")
+      if let maxTextCharacters, fullText.count + section.count > maxTextCharacters {
+        included = nil
+      } else {
+        fullText += section
+      }
+    }
     let previous = baselines[key]
 
     // A caller that did not receive a complete baseline cannot interpret a
@@ -51,7 +62,7 @@ final class AccessibilityStateHistory {
         text: fullText
       )
     }
-    baselines[key] = Baseline(revision: revision, rows: rows)
+    baselines[key] = Baseline(revision: revision, rows: rows, shortcuts: included)
 
     guard !disableDiff, let previous else {
       return AccessibilityStateRender(
@@ -107,12 +118,25 @@ final class AccessibilityStateHistory {
       }
     }
 
+    var shortcutChanges: [String] = []
+    if let included {
+      let old = previous.shortcuts ?? []
+      let before = Set(old), after = Set(included)
+      if before != after {
+        shortcutChanges.append("Shortcuts:")
+        shortcutChanges += MenuShortcut.lines(old.filter { !after.contains($0) }, prefix: "- ")
+        shortcutChanges += MenuShortcut.lines(included.filter { !before.contains($0) }, prefix: "+ ")
+      }
+    } else if previous.shortcuts?.isEmpty == false {
+      shortcutChanges.append("Shortcuts unavailable")
+    }
     let diffHeader = [
       "Computer Use Accessibility diff revision \(revision) from \(previous.revision)",
       "Prefixes: + added, ~ changed or moved, = unchanged ancestor context. Removed IDs are no longer actionable."
     ]
-    let diffText = (diffHeader + (changes.isEmpty ? ["(no accessibility changes)"] : changes) + footer)
-      .joined(separator: "\n")
+    let unchanged = changes.isEmpty && shortcutChanges.isEmpty
+    let body = unchanged ? ["(no accessibility changes)"] : changes
+    let diffText = (diffHeader + body + footer + shortcutChanges).joined(separator: "\n")
 
     if !changes.isEmpty && diffText.count > fullText.count {
       return AccessibilityStateRender(baseRevision: nil, fullText: fullText, kind: "full", revision: revision, text: fullText)

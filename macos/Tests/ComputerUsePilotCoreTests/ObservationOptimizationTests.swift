@@ -2,6 +2,21 @@ import XCTest
 @testable import ComputerUsePilotCore
 
 final class ObservationOptimizationTests: XCTestCase {
+  @MainActor
+  func testOpenActionSurvivesListCompactionOnItsOwnIndex() {
+    let pilot = AccessibilityPilot(initialCursorPresenter: {})
+    for (role, parent) in [("AXCell", "row"), ("AXTextField", "cell")] {
+      var node: [String: JSONValue] = ["role": .string(role), "index": .string("59"),
+        "title": .string("Clients"), "actions": .array([.string("AXOpen")])]
+      XCTAssertTrue(pilot.shouldRenderStateLine(node, depth: 7, parentRole: parent,
+        includeMacChrome: false, ancestorLabels: ["Clients"]))
+      XCTAssertTrue(pilot.elementLine(node).hasPrefix("59 "))
+      XCTAssertTrue(pilot.elementLine(node).hasSuffix("actions=open"))
+      node["actions"] = .array([.string("AXShowMenu"), .string("AXConfirm")])
+      XCTAssertFalse(pilot.shouldRenderStateLine(node, depth: 7, parentRole: parent, includeMacChrome: false))
+    }
+  }
+
   func testOnlyDirectControlReadsCanSkipPendingWindowSettlement() {
     let probe: [String: JSONValue] = ["rootElementIndex": .number(58), "maxDepth": .number(0),
       "includeScreenshot": .bool(false), "disableDiff": .bool(true)]
