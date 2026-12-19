@@ -238,7 +238,7 @@ public final class AccessibilityPilot {
       "accessibilityTrusted": .bool(AXIsProcessTrusted()),
       "screenCaptureTrusted": .bool(screenCapturer.isTrusted),
       "platform": .string("macos"),
-      "version": .string("3.3.2"),
+      "version": .string("3.4.0"),
       "success": .bool(true)
     ])
   }
